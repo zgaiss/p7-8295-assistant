@@ -130,6 +130,9 @@ type snapshot struct {
 	lyric   lyricInfo
 	lyricOK bool
 
+	// 原厂弹窗避让（见 popup.go）：由 D-Bus 事件/轮询算出，paintFrame 按侧跳过卡片。
+	pop popupGate
+
 	busOK    bool
 	extAgeMs int64
 	frames   int64

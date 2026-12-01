@@ -47,6 +47,34 @@ type canvas struct {
 	// bg 是原厂层（fb0）只读采样源，只用于辨认现场用的是哪一套底图
 	// （见 bgmap.go 的 bgVariantPick）。为 nil 时按默认套系取色。
 	bg bgPix
+	// clip 是临时裁剪框（屏幕绝对坐标，已含 ox/oy）。歌词跑马灯/换行滚动用，
+	// 默认关闭；文字走 SubImage 裁剪，形状走 blendPx 边界判断。
+	clip   rect
+	clipOn bool
+}
+
+// setClip 设置临时裁剪框；坐标是屏幕绝对坐标。
+func (c *canvas) setClip(x0, y0, x1, y1 float64) {
+	r := rect{x0, y0, x1, y1}.clamp()
+	if r.empty() {
+		r = rect{}
+	}
+	c.clip, c.clipOn = r, true
+}
+
+func (c *canvas) clearClip() { c.clipOn = false }
+
+// clipDst 返回文字绘制目标：开启裁剪时用 SubImage，DrawMask/字体绘制会自动
+// 夹到子图边界，不改变坐标原点。
+func (c *canvas) clipDst() draw.Image {
+	if !c.clipOn || c.clip.empty() {
+		return c.img
+	}
+	b := image.Rect(int(c.clip.x0), int(c.clip.y0), int(c.clip.x1), int(c.clip.y1))
+	if sub, ok := c.img.SubImage(b).(*image.RGBA); ok {
+		return sub
+	}
+	return c.img
 }
 
 type rect struct{ x0, y0, x1, y1 float64 }
@@ -320,7 +348,7 @@ func (c *canvas) drawRunAA(run string, kind fontKind, px, x, baseline float64, c
 	f1 := faceFor(kind, px, bold)
 	w := float64(font.MeasureString(f1, run)) / 64
 	if px > 30 {
-		d := &font.Drawer{Dst: c.img, Src: image.NewUniform(col), Face: f1}
+		d := &font.Drawer{Dst: c.clipDst(), Src: image.NewUniform(col), Face: f1}
 		d.Dot = fixed.Point26_6{X: fixed.I(int(math.Round(x))), Y: fixed.I(int(math.Round(baseline)))}
 		d.DrawString(run)
 		return w
@@ -351,7 +379,7 @@ func (c *canvas) drawRunAA(run string, kind fontKind, px, x, baseline float64, c
 	left := int(math.Round(x - float64(pad)/2))
 	top := int(math.Round(baseline - (asc+float64(pad))/2))
 	dr := image.Rect(left, top, left+mask1.Bounds().Dx(), top+mask1.Bounds().Dy())
-	xdraw.DrawMask(c.img, dr, image.NewUniform(col), image.Point{}, mask1, image.Point{}, xdraw.Over)
+	xdraw.DrawMask(c.clipDst(), dr, image.NewUniform(col), image.Point{}, mask1, image.Point{}, xdraw.Over)
 	return w
 }
 
@@ -966,6 +994,9 @@ func (c *canvas) blendPanel(x0, y0, x1, y1 float64, fill color.RGBA) {
 // blendPx 按覆盖率 a（0..255）把 col 叠到画布已有像素上
 func (c *canvas) blendPx(x, y int, col color.RGBA, a int) {
 	if a <= 0 {
+		return
+	}
+	if c.clipOn && (float64(x) < c.clip.x0 || float64(x) >= c.clip.x1 || float64(y) < c.clip.y0 || float64(y) >= c.clip.y1) {
 		return
 	}
 	if a > 255 {

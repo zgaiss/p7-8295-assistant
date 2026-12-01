@@ -587,13 +587,18 @@ public class MainActivity extends Activity {
 
         // 导航地图区域
         p.addView(ui.group("导航地图区域"));
-        LinearLayout n1 = toggle("导航信息", "测试版", "导航时地图卡片（仅适配右侧）车标两侧显示剩余里程/时间与到达时间", prefs.nav,
+        LinearLayout n1 = toggle("导航信息", "测试版", "导航时地图卡片在车标两侧显示剩余里程/时间与到达时间；位置可左可右", prefs.nav,
                 new Setter() { @Override public void set(boolean v) { prefs.nav = v; } });
         swNav = (PillSwitch) n1.getTag();
         LinearLayout n2 = toggle("歌词", "", "显示当前歌词行（读取车机音乐 App 的 MediaSession，仅需通知使用权）", prefs.lyric,
                 new Setter() { @Override public void set(boolean v) { prefs.lyric = v; } });
         swLyric = (PillSwitch) n2.getTag();
         p.addView(ui.pair(n1, n2));
+        p.addView(toggle("导航卡放左侧", "左右切换",
+                "打开后两张导航卡整体镜像到仪表左下方（x 106 / 409）；关闭在原右侧（x 1311 / 1614）。\n"
+                        + "弹窗避让会跟着实际侧别走：导航在左就只被左侧弹窗收起，在右就只被右侧弹窗收起。",
+                prefs.navLeft,
+                new Setter() { @Override public void set(boolean v) { prefs.navLeft = v; } }));
 
         // 红绿灯读秒：数据来自「红绿灯领航」自带 SDK 的日志，与它的界面无关
         p.addView(ui.group("红绿灯（路口读秒）"));
@@ -615,7 +620,21 @@ public class MainActivity extends Activity {
         p.addView(ui.hint("只有能算出倒计时的相位才会画；转向箭头常没有读秒（数据源只给灯色），这类相位会被跳过。"));
         p.addView(ui.hint("当前不显示 = 车停着时数据源只回 cur=0（无相位）。打开「模拟相位」即可验证仪表端绘制是否正常。"));
 
+        // 弹窗避让：数据完全在仪表端取（ECluster DBus），车机只负责开关。
+        p.addView(ui.group("原厂弹窗避让"));
+        p.addView(toggle("弹窗避让", "默认开",
+                "ACC 车速/车距、空调温度/风量、音量 OSD、N 档确认、车门未关、车头雷达、来电等原厂浮层压在自绘卡上时，"
+                        + "按侧收起同侧歌词卡/导航卡；弹窗结束约 1 秒后自动恢复。\n"
+                        + "判定在仪表本地读 ECluster DBus（不是车机 adb），总线异常时自动放行，不会让卡片永久消失。",
+                prefs.popupHide,
+                new Setter() { @Override public void set(boolean v) { prefs.popupHide = v; } }));
+
         p.addView(ui.group("歌词显示位置"));
+        p.addView(toggle("歌词滚动", "默认开",
+                "左上角歌词改为三行滚动：上一行 / 当前行 / 下一行；前进一行时 220ms 上滑，当前行超宽时跑马灯。\n"
+                        + "关掉恢复旧版静态布局（歌名 + 当前行 + 下一行预览，长句换行/截断）。底部歌词不受影响。",
+                prefs.lyricScroll,
+                new Setter() { @Override public void set(boolean v) { prefs.lyricScroll = v; } }));
         LinearLayout lb = toggle("歌词显示在下方", "二选一",
                 "关闭（默认）：歌词在仪表左上角，含歌名/歌手，三行；底部行程行正常显示。\n"
                         + "打开：歌词移到仪表底部中央（原里程/平均/能耗的位置），显示两行歌词，"

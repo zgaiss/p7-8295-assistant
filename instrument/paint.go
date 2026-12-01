@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"math"
 	"strings"
+	"time"
 
 	"golang.org/x/image/font"
 )
@@ -183,9 +184,31 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	paintTPMS(cv, cfg, s, car, park, P, night)
 	paintBottom(cv, cfg, s, P, night, applyT)
 	paintBSD(cv, cfg, s, car, park)
-	paintNav(cv, cfg, s, night, applyT)
+
+	// 原厂弹窗避让：OEM 浮层画在 fb1 之上，叠着我们的卡只会互相糊，所以按侧收起。
+	// 判定在仪表本地（见 popup.go），窗口过期自动恢复；只动两张浮动卡，
+	// 胎压四轮/底部分数据行/红绿灯是原厂底盘布局的一部分，不参与。
+	hideL, hideR := false, false
+	if cfg.Features.popupHide() {
+		hideL, hideR = s.pop.L, s.pop.R
+	}
+	navLeft := cfg.NavLeft
+	if !(navLeft && hideL) && !(!navLeft && hideR) {
+		paintNav(cv, cfg, s, night, applyT)
+	}
 	paintTrafficLight(cv, cfg, s, park, night, applyT)
-	paintLyric(cv, cfg, s, night, applyT)
+	// 歌词卡按实际拖动位置判侧；底部居中模式在屏幕中下，不参与避让。
+	hideLyric := false
+	if !cfg.Features.LyricBottom {
+		if lyricOnLeft(cfg) {
+			hideLyric = hideL
+		} else {
+			hideLyric = hideR
+		}
+	}
+	if !hideLyric {
+		paintLyric(cv, cfg, s, night, applyT)
+	}
 	if cfg.Features.Debug {
 		paintDebug(cv, cfg, s, park, tAnim, night)
 	}
@@ -434,7 +457,8 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 			w    bool
 		}{"m", false})
 	}
-	x, y := applyT(navCardX1, navCardY)
+	nx1, nx2 := navCardXs(cfg.NavLeft)
+	x, y := applyT(nx1, navCardY)
 	drawCard(cv, x, y, "剩余里程 / 时间", segs, fill, border, label, value, unit)
 
 	// 卡片 2：到达时间
@@ -462,7 +486,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 			w    bool
 		}{"-- : --", true})
 	}
-	x2, y2 := applyT(navCardX2, navCardY)
+	x2, y2 := applyT(nx2, navCardY)
 	drawCard(cv, x2, y2, "到达时间", segs2, fill, border, label, value, unit)
 }
 
@@ -728,6 +752,163 @@ func lyricPal(night bool) lyricPalette {
 	}
 }
 
+// lyricOnLeft 歌词块是否位于屏幕左半边（按拖动位置 + 缩放后的实际中心算）。
+// 弹窗避让跟着实际位置走：用户把歌词拖到右边，右侧弹窗就该收它。
+func lyricOnLeft(cfg Config) bool {
+	centerX := cfg.LyricPos.DX + lyricBoxW*cfg.LyricPos.Scale/2
+	return centerX < frameW/2
+}
+
+// lyricTextWidth 与 drawLyricText 用同一把字体测量，保证跑马灯/省略号判宽一致。
+func lyricTextWidth(s string, px float64) float64 {
+	return float64(font.MeasureString(face(fCJKFull, px), s)) / 64
+}
+
+// mixColor 按 t（0..1）在两色之间线性插值。
+func mixColor(a, b color.RGBA, t float64) color.RGBA {
+	if t < 0 {
+		t = 0
+	} else if t > 1 {
+		t = 1
+	}
+	mix := func(x, y uint8) uint8 {
+		return uint8(float64(x) + (float64(y)-float64(x))*t + 0.5)
+	}
+	return color.RGBA{mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B), 0xFF}
+}
+
+// paintLyricScroll 左上角歌词卡的三行滚动版。
+//
+// 版式（k = 用户缩放）：
+//
+//	歌名/歌手 26k，基线 top+26k；
+//	三行窗口从 top+30k+6k 开始，行距 44k，当前行 36k、上下行 26k；
+//	整块仍在 640k×186k 的拖动包围盒内。
+//
+// 前进一行：旧三行整体上移一行（220ms），新下一行从下方进入；到 1 时像素
+// 正好落到新的静态位置，避免跳变。跳行/回退直接切换。
+func paintLyricScroll(cv *canvas, cfg Config, s snapshot, night bool) {
+	cur := strings.TrimSpace(s.lyric.cur)
+	next := strings.TrimSpace(s.lyric.next)
+	title := strings.TrimSpace(s.lyric.title)
+	if artist := strings.TrimSpace(s.lyric.artist); artist != "" {
+		if title != "" {
+			title += " · " + artist
+		} else {
+			title = artist
+		}
+	}
+	if cur == "" {
+		return
+	}
+
+	k := cfg.LyricPos.Scale
+	if k <= 0 {
+		k = 1
+	}
+	// 先推进滚动状态，拿到本帧动画进度。
+	at, anim := updateLyricRoll(cur, next, title, time.Now())
+
+	cv.ox, cv.oy = cfg.LyricPos.DX, cfg.LyricPos.DY
+	defer func() { cv.ox, cv.oy = 0, 0 }()
+
+	p := lyricPal(night)
+	dim := nightLabel
+	if !night {
+		dim = dayLabel
+	}
+
+	const (
+		left   = 90.0
+		top    = 18.0
+		titleH = 30.0
+		gap    = 6.0
+		pitch  = 44.0
+	)
+	maxW := (frameW/3 - 30) * k
+	titleFS := 26.0 * k
+	curFS := 36.0 * k
+	sideFS := 26.0 * k
+	base := top + titleH*k + gap*k
+
+	// 背景卡片：按三行窗口固定高度算，拖动/动画时不会忽大忽小。
+	if cfg.Features.LyricBg {
+		bx0 := left - 30*k + cv.ox
+		by0 := top - 14*k + cv.oy
+		bx1 := left + maxW + 18*k + cv.ox
+		by1 := top - 14*k + (titleH+gap+3*pitch)*k + 14*k + cv.oy
+		if !cv.fillLyricBg(bx0, by0, bx1, by1, 14*k, night) {
+			col := lyricBgDay
+			if night {
+				col = lyricBgNight
+			}
+			cv.fillRoundRectAA(bx0, by0, bx1, by1, 14*k, col)
+		}
+	}
+
+	// 文字裁剪框：跑马灯/旧行上移都夹在这里，绝不压到别的组件。
+	cv.setClip(left-24*k+cv.ox, top-10*k+cv.oy,
+		left+maxW+24*k+cv.ox, base+3*pitch*k+10*k+cv.oy)
+	defer cv.clearClip()
+
+	// 歌名/歌手：一行，放不下就省略。
+	tx, talign := left, 1
+	if cfg.Features.LyricCenter {
+		tx, talign = left+maxW/2, 0
+	}
+	if t, sz := fitLyricLine(title, titleFS, maxW); t != "" {
+		cv.drawLyricText(t, tx, top+titleFS, sz, dim, talign, 0)
+	}
+
+	rows := lyricRows(at, anim)
+	now := time.Now()
+	for _, row := range rows {
+		if !row.live || row.yAt < -0.35 || row.yAt > 2.35 {
+			continue
+		}
+		text := strings.TrimSpace(row.text)
+		if text == "" {
+			continue
+		}
+		// 角色：0=上一行 1=当前行 2=下一行；动画中的旧行 -1 只在上移时淡出。
+		size := sideFS
+		col := dim
+		if !anim {
+			if row.role == 1 {
+				size, col = curFS, p.accent
+			}
+		} else {
+			// 动画里角色在行间迁移：
+			//   旧当前行(0) 降级为上一行（大→小、绿→副色）
+			//   旧下一行(1) 升级为当前行（小→大、副色→绿）
+			switch row.role {
+			case 0:
+				size = curFS + (sideFS-curFS)*at
+				col = mixColor(p.accent, dim, at)
+			case 1:
+				size = sideFS + (curFS-sideFS)*at
+				col = mixColor(dim, p.accent, at)
+			}
+		}
+		y := base + row.yAt*pitch*k + 34*k
+		if row.role == 1 && !anim && lyricTextWidth(text, size) > maxW {
+			// 当前行超宽：跑马灯（左对齐时）。居中版式退回省略号，避免从中间往外滚。
+			if cfg.Features.LyricCenter {
+				if t, sz := fitLyricLine(text, size, maxW); t != "" {
+					cv.drawLyricText(t, tx, y, sz, col, talign, 0)
+				}
+				continue
+			}
+			off := lyricMarqueeOffset(lyricTextWidth(text, size), maxW, lyrRoll.lineStart, now)
+			cv.drawLyricText(text, left-off, y, size, col, 1, 0)
+			continue
+		}
+		if t, sz := fitLyricLine(text, size, maxW); t != "" {
+			cv.drawLyricText(t, tx, y, sz, col, talign, 0)
+		}
+	}
+}
+
 // paintLyric 左上角歌词块：歌名 + 当前行 + 下一行 —— 布局沿用旧版。
 //
 // 区域限制（旧版口径）：限宽 = 仪表宽 1/3（≈610）、限高 = 仪表高 1/4（180）；
@@ -751,6 +932,11 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 	// 用户选了「歌词显示在下方」：改走底部两行布局（与行程行互斥）
 	if cfg.Features.LyricBottom {
 		paintLyricBottom(cv, s, night)
+		return
+	}
+	// 三行滚动（默认开）：上一行 / 当前行 / 下一行 + 换行上滑 + 当前行跑马灯。
+	if cfg.Features.lyricScroll() {
+		paintLyricScroll(cv, cfg, s, night)
 		return
 	}
 

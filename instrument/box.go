@@ -36,6 +36,9 @@ type box struct {
 	lumValid bool
 	lumCount int
 
+	// 原厂弹窗避让：ECluster D-Bus 事件/轮询状态机（见 popup.go）
+	pop *popupDetector
+
 	// 充电让出：仪表 DBus 的原始读数 + 去抖后的判定结果（状态机在 charge.go）
 	chgS chargeState
 

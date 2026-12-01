@@ -70,7 +70,12 @@ type FeatureCfg struct {
 	// ChargeYield 充电让出：检测到充电就停止绘制、关掉前景层，让原厂充电页露出来，
 	// 充电结束（或拔枪）后自动恢复。默认开；config.json 里写 false 可关掉。
 	ChargeYield bool `json:"chargeYield"`
-	Debug       bool `json:"debug"` // 调试信息
+	// PopupHide 原厂弹窗避让：仪表按 ECluster D-Bus 的左右弹窗事件隐藏同侧歌词/导航卡。
+	// 用指针区分「字段缺失」和「明确关掉」：旧车机 APK 写的 config.json 没有该字段，缺失按开。
+	PopupHide *bool `json:"popupHide"`
+	// LyricScroll 歌词滚动：左上角歌词卡三行滚动 + 当前行跑马灯。缺失按开（旧配置兼容）。
+	LyricScroll *bool `json:"lyricScroll"`
+	Debug       bool  `json:"debug"` // 调试信息
 }
 
 type ZoomCfg struct {
@@ -109,23 +114,31 @@ type LinkCfg struct {
 }
 
 type Config struct {
-	Version   int         `json:"version"`
-	Enabled   bool        `json:"enabled"` // 全局开关
-	BSDSrc    string      `json:"bsdSrc"`  // 盲区数据源：car=车机 CarProperty(默认) / bus=仪表 DBus
-	Features  FeatureCfg  `json:"features"`
-	Zoom      ZoomCfg     `json:"zoom"`
-	DayNight  string      `json:"dayNight"` // auto | day | night
-	Layout    LayoutCfg   `json:"layout"`
-	LyricPos  LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
-	Ext       ExtCfg      `json:"ext"`
-	Link      LinkCfg     `json:"link"`      // 运行态长连接（车机 → 仪表）
-	ShowClock bool        `json:"showClock"` // 预留：左下角时钟
+	Version  int         `json:"version"`
+	Enabled  bool        `json:"enabled"` // 全局开关
+	BSDSrc   string      `json:"bsdSrc"`  // 盲区数据源：car=车机 CarProperty(默认) / bus=仪表 DBus
+	Features FeatureCfg  `json:"features"`
+	Zoom     ZoomCfg     `json:"zoom"`
+	DayNight string      `json:"dayNight"` // auto | day | night
+	Layout   LayoutCfg   `json:"layout"`
+	LyricPos LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
+	Ext      ExtCfg      `json:"ext"`
+	Link     LinkCfg     `json:"link"` // 运行态长连接（车机 → 仪表）
+	// NavLeft 导航两张卡放左侧（默认右侧）。整组镜像，弹窗避让跟着实际侧别走。
+	NavLeft   bool `json:"navLeft"`
+	ShowClock bool `json:"showClock"` // 预留：左下角时钟
 }
 
 // LinkEnabled 长连接是否启用：字段缺失（旧 config.json）视为启用。
 func (c Config) LinkEnabled() bool {
 	return c.Link.Enable == nil || *c.Link.Enable
 }
+
+// popupHide / lyricScroll：字段缺失（旧车机 APK 写的 config.json）按开处理。
+func (f FeatureCfg) popupHide() bool   { return f.PopupHide == nil || *f.PopupHide }
+func (f FeatureCfg) lyricScroll() bool { return f.LyricScroll == nil || *f.LyricScroll }
+
+func boolPtr(b bool) *bool { return &b }
 
 func defaultConfig() Config {
 	return Config{
@@ -144,6 +157,8 @@ func defaultConfig() Config {
 			TLStyle: "native",
 			// 充电中让出原厂充电页：默认开。多数人希望充电时看到原厂的充电界面。
 			ChargeYield: true,
+			PopupHide:   boolPtr(true),
+			LyricScroll: boolPtr(true),
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
@@ -306,6 +321,15 @@ func (c Config) mask() int {
 	if c.Features.ChargeStatePreview {
 		m |= 1048576
 	}
+	if c.Features.popupHide() {
+		m |= 2097152
+	}
+	if c.NavLeft {
+		m |= 4194304
+	}
+	if c.Features.lyricScroll() {
+		m |= 8388608
+	}
 	return m
 }
 
@@ -444,7 +468,15 @@ type statusDoc struct {
 	// chg 是判定用的原始读数，实车标定枚举时看它
 	Charging bool   `json:"charging"`
 	Chg      string `json:"chg"`
-	Log      string `json:"log"`
+	// 弹窗避让诊断：L/R=该侧当前是否隐藏，msL/msR=窗口余量，why=触发源。
+	PopupL      int    `json:"popupL"`
+	PopupR      int    `json:"popupR"`
+	PopupMsL    int64  `json:"popupMsL"`
+	PopupMsR    int64  `json:"popupMsR"`
+	PopupWhy    string `json:"popupWhy"`
+	NavLeft     bool   `json:"navLeft"`
+	LyricScroll bool   `json:"lyricScroll"`
+	Log         string `json:"log"`
 }
 
 // buildStatus 组装 status.json 内容。
@@ -498,6 +530,19 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		ExtAgeMs:      s.extAgeMs,
 		Charging:      charging,
 		Chg:           chgRaw,
+		NavLeft:       cfg.NavLeft,
+		LyricScroll:   cfg.Features.lyricScroll(),
+	}
+	if s.pop.L {
+		doc.PopupL = 1
+	}
+	if s.pop.R {
+		doc.PopupR = 1
+	}
+	doc.PopupMsL = s.pop.MsL
+	doc.PopupMsR = s.pop.MsR
+	if s.pop.any() {
+		doc.PopupWhy = s.pop.Why
 	}
 	if s.tpHi {
 		doc.TpmsSrc = "car"

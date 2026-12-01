@@ -103,6 +103,15 @@ const (
 	navCardX2 = 1614.0
 )
 
+// navCardXs 两张导航卡的水平位置。右侧是原厂/旧版位置；左侧整组镜像，
+// 保持两卡之间的 103px 间距和 200px 卡宽：右侧 [1311,1614]，左侧 [106,409]。
+func navCardXs(left bool) (float64, float64) {
+	if !left {
+		return navCardX1, navCardX2
+	}
+	return frameW - navCardX2 - navCardW, frameW - navCardX1 - navCardW
+}
+
 // 红绿灯小件：横向区域沿用原厂胶囊的宽度和中心（x 875~1045，中心 960
 // 恰为屏宽中点），纵向按内容扩展 —— 只画左转与直行。
 //
