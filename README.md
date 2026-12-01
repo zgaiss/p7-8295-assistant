@@ -311,8 +311,9 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - 车机侧清 `/data/local/tmp`（保留 `adbkey`/`.studio`/`bin.mt.plus`/`shizuku`/`dalvik-cache` 白名单）与 `Download` 里的测试包
       （只留最新一个 `P7ClusterAssist_*.apk` 作回滚）。
     实现上脚本就是 `carpad/assets/full-cleanup.sh`，App 用 FTP 传到 `/data/.p7cleanup/` 再执行——**必须放在 `p7assist/` 之外**，
-    否则会把自己删掉；30510 只发一条 `setsid sh … &` 短命令（实车上这条通道常在半路断），结论写 `/data/.p7cleanup/result.txt`
-    由 FTP 轮询，不依赖 RPC 回包。
+    否则会把自己删掉；30510 只发一条 `setsid sh … &` 短命令（实车上这条通道常在半路断），结论写 `/data/.p7cleanup/result.txt`，
+    由 App **经 30510 直接 `cat` 读取**（FTP 的 `SIZE` 在这台仪表上不可靠、控制连接半死时 `get` 会卡到超时，所以 FTP 只作兜底），
+    不依赖启动命令的回包。
 
 ---
 
@@ -328,6 +329,8 @@ carpad/            车机 Android App
 instrument/        仪表端 Go 守护进程
 tests/             相机/悬浮授权、AVM 参数、Camera2 生命周期及同源分流/悬浮窗主机回归
 tools/             addzip.py、gen_bgmap.py、仪表诊断脚本（icrpc/icrpc_put/probe_card）与 testkey/
+player/            仪表本地播放器的 Go 版（p7vplay，读 P7LZ 帧包）
+.gitattributes     换行符约定：shell/python 强制 LF（CRLF 会让 shebang 变成 `#!/bin/sh\r`）
 .gitignore         忽略 dist/、carpad/build/、字体、工具链
 ```
 
