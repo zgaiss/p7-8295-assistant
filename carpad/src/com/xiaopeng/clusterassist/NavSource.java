@@ -26,9 +26,10 @@ public final class NavSource {
     private static final String TAG = "P7Nav";
 
     /** logcat 里导航事件所在的 tag */
-    private static final String CMD =
-            "/system/bin/logcat -v epoch -d -t 4000"
-                    + " -s NAV_XUINavigationInfoUpload NAV_BaseGuidePanel";
+    /** 慢通道（10 秒一次）留足历史；快通道只要最近几秒，够 parseLines 拿到最新值 */
+    private static final int SLOW_LINES = 4000;
+    private static final int FAST_LINES = 400;
+    private static final String TAGS = " -s NAV_XUINavigationInfoUpload NAV_BaseGuidePanel";
 
     private static final Pattern P_EPOCH = Pattern.compile("[0-9]+\\.[0-9]+");
     private static final Pattern P_STATUS = Pattern.compile("\"naviStatus\":(\\d+)");
@@ -61,11 +62,21 @@ public final class NavSource {
     }
 
     /** 拉一次日志并解析；成功（无论有无导航）返回 true */
+    /** 10 秒慢通道：拉 4000 行历史，路口停顿时也不容易丢字段 */
     public static boolean poll(AdbClient adb) {
+        return poll(adb, SLOW_LINES);
+    }
+
+    /** 1 秒快通道：只拉最近 400 行，成本约几毫秒；变化由调用方去重后推送 */
+    public static boolean pollFast(AdbClient adb) {
+        return poll(adb, FAST_LINES);
+    }
+
+    private static boolean poll(AdbClient adb, int lines) {
         if (adb == null) return false;
         String out;
         try {
-            out = adb.shell(CMD, 9000);
+            out = adb.shell("/system/bin/logcat -v epoch -d -t " + lines + TAGS, 9000);
         } catch (Throwable t) {
             Log.w(TAG, "读导航日志失败: " + t.getMessage());
             return false;

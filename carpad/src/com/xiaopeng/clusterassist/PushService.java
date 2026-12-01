@@ -113,6 +113,59 @@ public class PushService extends Service {
         }
     };
 
+    /**
+     * 导航轮询：1 秒一次，值变了立刻推。
+     *
+     * 原来导航搭在 10 秒慢循环上（和电压/胎压同一条 adb 路径），导航卡片最多晚 10 秒。
+     * 现在慢循环只剩"兜底"，导航走这条快通道：一次 logcat -t 400（空导航时约 10~20ms），
+     * 只拉最近几秒，够拿到最新里程/时间/到达时间。
+     */
+    private volatile boolean navBusy;
+    private String lastNavCore = "";
+    private long navLogAt;
+    private final Runnable navTick = new Runnable() {
+        @Override public void run() {
+            try {
+                if (prefs != null && prefs.nav && prefs.bridge && prefs.master && !navBusy) {
+                    navBusy = true;
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                AdbClient adb = LocalAdb.ensure(PushService.this);
+                                if (adb == null) return;
+                                long t0 = System.currentTimeMillis();
+                                boolean any = NavSource.pollFast(adb);
+                                long ms = System.currentTimeMillis() - t0;
+                                if (any) {
+                                    String core = Math.round(NavSource.distM) + "|"
+                                            + Math.round(NavSource.timeS) + "|" + NavSource.arrive;
+                                    if (!core.equals(lastNavCore)) {
+                                        lastNavCore = core;
+                                        doPush(true); // 只推缓存值，跳过 adb；导航值已在 NavSource 里
+                                    }
+                                }
+                                long now = System.currentTimeMillis();
+                                if (now - navLogAt >= 30000) {
+                                    navLogAt = now;
+                                    Log.i("P7Nav", "poll " + ms + "ms fresh=" + NavSource.fresh()
+                                            + " dist=" + Math.round(NavSource.distM)
+                                            + " time=" + Math.round(NavSource.timeS));
+                                }
+                            } catch (Throwable t) {
+                                Log.w("P7Nav", "导航轮询异常: " + t);
+                            } finally {
+                                navBusy = false;
+                            }
+                        }
+                    }).start();
+                }
+            } catch (Throwable t) {
+                Log.w("P7Nav", "导航 tick 异常: " + t);
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
     // 车机逐帧投帧通道（chgAnimTick / ChargeAnim）已于 2026-11-20 移除。
     //
     // 原因：充电动画现在只走仪表本地播放器（p7videoplay 读 charge.pack 本地播）。
@@ -381,6 +434,7 @@ public class PushService extends Service {
         }, 5000);
         handler.post(lyricTick);
         handler.post(bsdTick);
+        handler.post(navTick);
         handler.post(tlTick);
         handler.post(mirrorTick);
         maybeGrantNotif();
@@ -783,6 +837,7 @@ public class PushService extends Service {
         IcLink.stop();
         if (handler != null && tick != null) handler.removeCallbacks(tick);
         if (handler != null) handler.removeCallbacks(tlTick);
+        if (handler != null) handler.removeCallbacks(navTick);
         if (handler != null) handler.removeCallbacks(mirrorTick);
         MirrorSource.yieldToNative();
         stopMirror(true, false);

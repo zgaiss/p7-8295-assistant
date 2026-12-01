@@ -410,6 +410,19 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - **端口**：9000 是车机端 `nc` 中继、9002 是打灯影像、9003 是这条长连接，30510 是管理通道。监听无鉴权，
       与 FTP（root/空密码）、30510、9002 同一信任域，只能改显示数据。
 
+13. **电压/车内温度/高精度胎压改走车机常驻代理（carprobe）**。
+
+    这三项原来走一次性的 `p7volt.Probe`：每个样本要 fork 一个 ART 运行时，**实测 0.95 秒墙钟、0.14 秒 CPU**，
+    所以只能 10 秒取一次。`tools/carprobe` 是一个 shell UID 的常驻采集代理（CarProperty 直读、1 Hz、只监听
+    `127.0.0.1:17666`），实测 26 项属性 **0.2% 单核**、环回快照 **~10 ms**、值实时（右后门开合 1 秒内可见）。
+
+    - App 侧：`CarProbe` 负责部署 `assets/p7carprobe.jar`、用一条**长命 shell 流**把代理挂起来（一次性 shell
+      一关闭 adbd 会把子进程带走，实车踩过）、每 10 秒读一次快照；代理起不来就原样回落到一次性探针。
+    - 代理用 `createFile` 写 pid 文件：上次被 kill/车机重启后残留的 `agent.pid` 会让它起不来，所以启动前先清。
+    - 快照端口固定 17666，目录固定 `/data/local/tmp/p7-carprobe-app`（与开发侧 `deploy.py` 的目录分开）。
+    - 导航仍是**另一条链路**：它读导航 App 的 logcat，走 1 秒一次的快通道（`NavSource.pollFast`，400 行），
+      不经过这个代理；红绿灯读的是「红绿灯领航」App 的日志文件（`tail -c 32768`），仍是 500 毫秒一次。
+
 ---
 
 ## 五、目录
@@ -444,6 +457,7 @@ carpad/
     MirrorPreviewFrames.java MirrorOverlay.java  最新帧邮箱与普通应用悬浮窗
     PushService.java       常驻推送：ext（长连接优先）/配置/充电资源；长连接保活
     IcLink.java            车机→仪表 HTTP 长连接（ext POST + 状态流，无 Android 依赖）
+    CarProbe.java          常驻车辆数据代理的客户端与生命周期（电压/车内温度/高精度胎压）
     Deploy.java            FTP 部署与状态读取（状态优先取长连接）
     ChargeAnim.java        逐帧投屏（仪表缺播放器时的回落通道）
     Ftp.java IcRpc.java IcRelay.java    传输层

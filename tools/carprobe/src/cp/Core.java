@@ -38,6 +38,9 @@ public final class Core implements AutoCloseable {
         p.put("acc_pedal", 0x21401218); p.put("brk_pedal", 0x21401217);
         p.put("avm_st", 0x21403410); p.put("cruise", 0x2140124e);
         p.put("drive_mode", 0x2140122a); p.put("energy_avg", 0x2160121b);
+        // 2026-12-01 从 carpad/assets/p7volt.jar 反解并在本车核对：12V 电压与左右盲区。
+        // 这三项原来走「一次性 p7volt.Probe」，每样本 0.95 s；并入常驻表后同一周期即可读到。
+        p.put("volt", 0x21601215); p.put("bsd_l", 0x21402624); p.put("bsd_r", 0x21402623);
         PROPERTIES = Collections.unmodifiableMap(p);
     }
     private static final class State {
