@@ -81,6 +81,8 @@ public class Prefs {
     public int mirrorCamL = 0;         // 左灯用的相机 id（实车按需调整）
     public int mirrorCamR = 1;         // 右灯用的相机 id
     public int mirrorPort = 9002;      // 仪表端影像端口（与 config.json 的 video.port 一致）
+    /** 仪表端运行态长连接端口（与 config.json 的 link.port 一致；HTTP，只走内存） */
+    public int linkPort = 9003;
     // 打灯期间把 AVM 切到四路鱼眼四宫格：切过去后相机流本身就是 2×2 鱼眼拼图，
     // 裁对应象限就能拿到该侧广角视野。默认开——这才是打灯影像该有的视角；
     // 关掉就退回车机默认的 360 俯视 + 前视拼接画面。
@@ -150,6 +152,7 @@ public class Prefs {
         p.mirrorCamL = sp.getInt("mirrorCamL", 0);
         p.mirrorCamR = sp.getInt("mirrorCamR", 1);
         p.mirrorPort = sp.getInt("mirrorPort", 9002);
+        p.linkPort = sp.getInt("linkPort", 9003);
         p.mirrorAvm = sp.getBoolean("mirrorAvm", true);
         p.quadCropEnable = sp.getBoolean("quadCropEnable", true);
         p.quadZoomL = sp.getFloat("quadZoomL", 2.0f);
@@ -215,6 +218,7 @@ public class Prefs {
         e.putInt("mirrorCamL", mirrorCamL);
         e.putInt("mirrorCamR", mirrorCamR);
         e.putInt("mirrorPort", mirrorPort);
+        e.putInt("linkPort", linkPort);
         e.putBoolean("mirrorAvm", mirrorAvm);
         e.putBoolean("quadCropEnable", quadCropEnable);
         e.putFloat("quadZoomL", quadZoomL);
@@ -239,6 +243,7 @@ public class Prefs {
         p.extTtl = extTtl;
         p.host = host; p.port = port; p.user = user; p.pass = pass; p.bridge = bridge;
         p.mirror = mirror; p.mirrorCamL = mirrorCamL; p.mirrorCamR = mirrorCamR; p.mirrorPort = mirrorPort;
+        p.linkPort = linkPort;
         p.mirrorOverlay = mirrorOverlay;
         p.ovW = ovW;
         p.ovLeftX = ovLeftX;
@@ -311,6 +316,9 @@ public class Prefs {
                 // 9002，而这份 JSON 是整份覆盖写——漏了这个字段等于每次推送都把影像关掉，
                 // 表现为仪表重启/热升级后"打灯没画面"（端口根本没监听）。
                 + "\"video\":{\"enable\":" + mirror + ",\"port\":" + mirrorPort + "},"
+                // 运行态长连接（ext 内存直达 + 状态回推）。enable 恒为 true：车机是否推数据
+                // 由「数据桥」总开关控制，这里只决定仪表是否监听 :9003。
+                + "\"link\":{\"enable\":true,\"port\":" + linkPort + "},"
                 + "\"ext\":{\"ttlMs\":" + extTtl + "}"
                 + "}";
     }

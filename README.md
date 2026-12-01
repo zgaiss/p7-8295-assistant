@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.19.5 · 打灯影像版）
+# P7 仪表助手 · 源码（v2.20.0 · 打灯影像版）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.19.5 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 149）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.20.0 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 150）。
 
 ---
 
@@ -8,10 +8,12 @@
 
 | 目录 | 语言 | 跑在哪 | 作用 |
 |---|---|---|---|
-| `carpad/` | Java（无 Gradle，aapt2 + javac + d8 直接打） | 车机 Android | 读车况/媒体信息，通过 FTP 把配置和歌词推给仪表；充电资源部署；同源打灯影像推到仪表并可选显示车机悬浮窗 |
-| `instrument/` | Go（交叉编译到 linux/arm） | 仪表 i.MX6（Linux 3.0.35） | 直接写 fb1 前景层，画胎压/歌词/盲区/导航/红绿灯/充电页文字；接收车机推来的打灯影像并在半屏显示 |
+| `carpad/` | Java（无 Gradle，aapt2 + javac + d8 直接打） | 车机 Android | 读车况/媒体信息，通过 HTTP 长连接把电压/歌词/盲区/红绿灯等运行态数据推给仪表内存（部署升级仍走 FTP）；充电资源部署；同源打灯影像推到仪表并可选显示车机悬浮窗 |
+| `instrument/` | Go（交叉编译到 linux/arm） | 仪表 i.MX6（Linux 3.0.35） | 直接写 fb1 前景层，画胎压/歌词/盲区/导航/红绿灯/充电页文字；接收车机推来的打灯影像并在半屏显示；提供 :9003 长连接（ext 只进内存、状态经同一条流回推） |
 
-两边通过 **仪表侧 FTP（172.20.1.40:2221，root/空密码，chroot 在 /data）** 和 **30510 管理通道**交换数据。
+两边通过 **车机发起的 HTTP 长连接（172.20.1.40:9003）**、**仪表侧 FTP（172.20.1.40:2221，root/空密码，chroot 在 /data）** 和 **30510 管理通道**交换数据。
+
+运行态数据（电压/导航/日夜/歌词/盲区/红绿灯和仪表状态）优先走长连接，只走内存、不落盘；FTP 只剩部署、升级、诊断，以及长连接不可用时的兜底。见第四节第 12 条。
 
 ---
 
@@ -93,7 +95,8 @@ python3 tools/build_version.py prepare --out /tmp/p7-instrument-build
 ### 相机主机回归
 
 从仓库根目录执行 `sh tests/run-camera-tests.sh`（需要 Python 3、JDK）。
-测试覆盖相机/悬浮窗仅授权与开启意图、反射参数/返回值、一次性模式快照/还原、倒挡及未知挡位门控、Camera2 延迟回调、同源分发/有界帧邮箱，以及真实悬浮窗类的模拟 WindowManager、撤权/失败/断流/迟到帧生命周期；Android fake 不是实车 HAL 或合成器。
+测试覆盖相机/悬浮窗仅授权与开启意图、反射参数/返回值、一次性模式快照/还原、倒挡及未知挡位门控、Camera2 延迟回调、同源分发/有界帧邮箱，以及真实悬浮窗类的模拟 WindowManager、撤权/失败/断流/迟到帧生命周期；
+同一入口还跑车机↔仪表长连接的 `IcLink` 主机用例（ext POST 载荷、状态行解析、断流重连、主动停止后不再复用旧状态）。Android fake 与本机 HTTP fake 都不是实车 HAL、合成器或仪表链路。
 
 ---
 
@@ -315,6 +318,29 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     由 App **经 30510 直接 `cat` 读取**（FTP 的 `SIZE` 在这台仪表上不可靠、控制连接半死时 `get` 会卡到超时，所以 FTP 只作兜底），
     不依赖启动命令的回包。
 
+12. **运行态数据走 HTTP 长连接，不再定时写 eMMC**（Issue #9 的 P1 首批切流，实现见 #48）。
+
+    原来的通路是「车机定时写文件、仪表轮询 mtime」：`ext.json` 每推一次就在 eMMC 上写 `.new` 再 `rename`（歌词换行 ≤400ms、盲区变化即刻），
+    `status.json` 更是固定 2 秒一次、一天约 4.3 万次写。这两类数据只有几 KB、只对"当前这一刻"有意义，不需要持久化语义。
+
+    现在仪表起一个 HTTP 服务（默认 `:9003`），车机主动连上来：
+
+    | 端点 | 方向 | 语义 |
+    |---|---|---|
+    | `POST /v1/ext` | 车机 → 仪表 | 完整 ext 快照（字段与 `ext.json` 相同），只进内存；超 64KB 回 413、坏 JSON 回 400 |
+    | `GET /v1/status` | 仪表 → 车机 | NDJSON 流，一行一帧、2 秒一帧；连接存活即"车机在位" |
+
+    - **ext 的时效仍是 `ext.ttlMs`**，只是起点从"文件 mtime"换成"仪表收到时刻"。超过 TTL 只保留日夜、清掉电压/导航/歌词/盲区，和文件通道完全一致。
+    - **长连接数据不新鲜时自动回落 `ext.json`**：车机 app 的 POST 失败会退回 FTP，仪表不能抱着内存里的旧数据不放。
+    - **状态在线时 `status.json` 停止写盘**，状态流断开后下一拍（≤2 秒）恢复写；`Deploy.statusRaw()` 在长连接新鲜（8 秒内）时直接取内存帧，否则读文件。
+      两条来源是同一份 JSON，状态页、版本自检和 `probeAlive` 都不用改判断口径。
+      代价是：长连接在线时 `status.json` 是旧的，`p7assist status` 这类离线诊断看到的不是实时值——要看实时状态就直接读状态流（`curl -N 172.20.1.40:9003/v1/status`）。
+    - **新流顶掉旧流**，状态投递是深度 1 的通道 + 非阻塞发送：车机不读只会丢帧，绝不阻塞 20fps 渲染主循环。
+    - **兼容**：新 APK + 旧仪表 → 连不上，退回 FTP；旧 APK + 新仪表 → 没有客户端，读写文件的行为与改动前完全一致。
+      `config.json` 的 `link.enable` 用指针解析，**缺这一段的旧配置按"开"处理**，否则用户不点一次设置就永远连不上。
+    - **端口**：9000 是车机端 `nc` 中继、9002 是打灯影像、9003 是这条长连接，30510 是管理通道。监听无鉴权，
+      与 FTP（root/空密码）、30510、9002 同一信任域，只能改显示数据。
+
 ---
 
 ## 五、目录
@@ -327,7 +353,7 @@ AGENTS.md          协作规则（Issue / PR / README 同步 / 自查，改动�
 build-all.sh       一键构建（自动适配 macOS / Windows）：测试 → 暂存目录交叉编译 → 打 APK
 carpad/            车机 Android App
 instrument/        仪表端 Go 守护进程
-tests/             相机/悬浮授权、AVM 参数、Camera2 生命周期及同源分流/悬浮窗主机回归
+tests/             相机/悬浮授权、AVM 参数、Camera2 生命周期、同源分流/悬浮窗、长连接主机回归
 tools/             addzip.py、gen_bgmap.py、仪表诊断脚本（icrpc/icrpc_put/probe_card）与 testkey/
 player/            仪表本地播放器的 Go 版（p7vplay，读 P7LZ 帧包）
 .gitattributes     换行符约定：shell/python 强制 LF（CRLF 会让 shebang 变成 `#!/bin/sh\r`）
@@ -347,8 +373,9 @@ carpad/
     MirrorSource.java MirrorPush.java  单路 Camera2 采集与仪表推流
     MirrorFrameSink.java MirrorFrameFanout.java  同源非阻塞双输出分发
     MirrorPreviewFrames.java MirrorOverlay.java  最新帧邮箱与普通应用悬浮窗
-    PushService.java       常驻推送：ext.json/配置/充电资源/投帧兜底
-    Deploy.java            FTP 部署与状态读取
+    PushService.java       常驻推送：ext（长连接优先）/配置/充电资源；长连接保活
+    IcLink.java            车机→仪表 HTTP 长连接（ext POST + 状态流，无 Android 依赖）
+    Deploy.java            FTP 部署与状态读取（状态优先取长连接）
     ChargeAnim.java        逐帧投屏（仪表缺播放器时的回落通道）
     Ftp.java IcRpc.java IcRelay.java    传输层
   assets/
@@ -372,6 +399,8 @@ instrument/
   chargewarn.go    充电警示文案表
   canvas.go fb.go  framebuffer 与绘制
   rgb565.go        RGB565 最近邻取码与 8×8 Bayer 抖动（见第四节第 7 条）
+  link_srv.go      :9003 HTTP 长连接：ext 进内存、状态流回推（见第四节第 12 条）
+  ext.go           车机 ext → snapshot 的字段折算与时效（长连接与文件通道共用）
   mirror.go        打灯影像：帧头协议、影像区几何（见第四节第 9 条）
   mirror_srv.go    打灯影像：TCP 收帧、zstd 解压、帧槽交接
   rectutil.go      矩形减法（把影像区从脏矩形里裁掉）
@@ -396,6 +425,10 @@ instrument/
   相机与悬浮窗的拒绝/永久拒绝/设置返回授权、运行中撤权、快速开关和服务重启无旧帧复活；仪表离线仍可显示本地影像，断流及时撤窗。
   核对窗口不遮挡原厂安全信息、触摸不被阻断（不同固件可能仍限制穿透）。无把握时保持影像关闭，勿以此替代后视镜。
 - 影像功能需要车机端主动推流；车机没推时仪表侧完全静默，`video.enable=true` 也不会多占 CPU。
+- **长连接（:9003）与 FTP 的兼容边界还没在实车上验收**。
+  主机测试只覆盖协议、内存交接、断流重连和状态门控；真机必须复核四件事：长连接在线时 `status.json` 的 mtime 是否真的停住、
+  `ext.json` 是否不再产生写入、断链后是否 ≤2 秒恢复写盘、仪表热升级后车机能否自动重连。
+  HTTP 这条链路的前提（车机能主动连仪表）来自 Issue #9 的前期验证，本次没有重新验证物理链路。
 
 ### 仪表端部署约束（真机踩出来的，别绕）
 

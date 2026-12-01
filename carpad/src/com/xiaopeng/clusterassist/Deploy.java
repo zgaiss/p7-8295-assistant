@@ -10,12 +10,15 @@ import java.io.InputStream;
 import java.util.List;
 
 /**
- * 部署与运维操作：全部通过 FTP 落到仪表 /data/p7assist/。
+ * 部署与运维操作：部署/升级/诊断仍走 FTP 落到仪表 /data/p7assist/；
+ * 运行态数据（ext / status）优先走 {@link IcLink} 长连接，连不上才退回文件。
  *
  * 约定（与仪表端守护进程一致）：
  *   config.json   写完即热加载，无需重启
- *   ext.json      车机推送的电压/导航/日夜，超过 ttlMs 忽略
- *   status.json   守护进程每 2 秒回写
+ *   ext.json      旧通道：车机推送的电压/导航/日夜，超过 ttlMs 忽略；
+ *                 长连接在线时不再写它（见 {@link #pushExt}）
+ *   status.json   守护进程每 2 秒回写；长连接在线时改由状态流回推，
+ *                 文件停止写入，断开后 ≤2 秒恢复（见 IcLink）
  *   p7assist.new  新二进制，守护进程发现后校验 ELF 并原地 exec 升级
  *   restart       触发守护进程重新载入
  *   stop          让守护进程清屏、关层并退出（之后需要 shell 才能再拉起）
@@ -77,7 +80,15 @@ public class Deploy {
         return ftp().ping();
     }
 
+    /**
+     * 读仪表状态：长连接在线且够新就用内存里那一帧，否则读 status.json。
+     *
+     * 两个来源是同一份 JSON（仪表 writeStatus 只是把落盘换成 socket 推送），
+     * 所以调用方（状态页、版本自检、probeAlive）不用区分。
+     */
     public String statusRaw() throws Exception {
+        String live = IcLink.statusJson();
+        if (live != null) return live;
         byte[] b = ftp().get(P_STATUS);
         return new String(b, "UTF-8");
     }
@@ -270,8 +281,15 @@ public class Deploy {
         return want;
     }
 
-    /** 推送 ext.json（电压/导航/日夜），同样走 .new + rename */
+    /**
+     * 推运行态 ext（电压/导航/日夜/歌词/盲区/红绿灯）。
+     *
+     * 长连接在线时直接进仪表内存，**不写 ext.json**：这条通路原来每推一次就在
+     * eMMC 上写一次 .new 再 rename，歌词/盲区这种几 KB、只看当下的数据完全
+     * 不需要落盘。只有长连接不可用（旧仪表、端口占用、链路抖动）才退回文件通道。
+     */
     public void pushExt(String json) throws Exception {
+        if (IcLink.pushExt(json)) return;
         byte[] data = json.getBytes("UTF-8");
         ftp().put(P_EXT + ".new", data);
         if (!ftp().rename(P_EXT + ".new", P_EXT)) {

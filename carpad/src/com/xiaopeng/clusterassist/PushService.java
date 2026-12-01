@@ -16,8 +16,13 @@ import android.provider.Settings;
 import android.util.Log;
 
 /**
- * 数据桥：把车机侧才有的数据（12V 电压、导航余量、日夜）每 5 秒写进仪表 /data/p7assist/ext.json。
- * 仪表端只读取本地文件，不依赖车机常连；车机不在时这些字段按 TTL 自动失效。
+ * 数据桥：把车机侧才有的数据（12V 电压、导航余量、日夜、歌词、盲区、红绿灯）
+ * 持续推给仪表。
+ *
+ * 两个通道，优先长连接（{@link IcLink}，HTTP :9003，只走内存）：
+ *   - 在线：ext 直接进仪表内存，status 由状态流回推，两边都不碰 eMMC；
+ *   - 不在线：退回原来的 ext.json / status.json 文件通道（旧仪表也还能用）。
+ * 车机不在时这些字段按 TTL 自动失效。
  */
 public class PushService extends Service {
     public static final String CH_ID = "p7bridge";
@@ -506,12 +511,21 @@ public class PushService extends Service {
         final int seq = pushSeq.incrementAndGet();
         prefs = Prefs.load(this);
         if (!prefs.bridge || !prefs.master) {
+            // 数据桥关了就别占着仪表那条长连接：仪表没有客户端才会恢复写 status.json
+            IcLink.stop();
             return;
         }
         final String host = prefs.host;
         if (!host.equalsIgnoreCase(deployHost)) {
             deploy.reset();
             deployHost = host;
+        }
+        // 长连接只在这里保活：目标没变时是空操作，变了会重连（见 IcLink.start）
+        IcLink.start(host, prefs.linkPort);
+        if (System.currentTimeMillis() - linkLogAt >= 30000) {
+            linkLogAt = System.currentTimeMillis();
+            Log.i("P7Link", "up=" + IcLink.isUp() + " statusAgeMs=" + IcLink.statusAgeMs()
+                    + " err=" + IcLink.lastError());
         }
         final boolean wantVolt = prefs.volt;
         final boolean wantNav = prefs.nav;
@@ -683,11 +697,13 @@ public class PushService extends Service {
                 js.append("}");
 
                 String payload = js.toString();
-                // 内容没变就 60 秒才写一次，别每 5 秒磨一次 eMMC
+                // 内容没变就不再重复推：文件通道 60 秒一次（别每 5 秒磨一次 eMMC）；
+                // 长连接在线时降到 10 秒保底——仪表按"收到时刻 + ttlMs"判时效，
+                // 超过 TTL 就会把电压/歌词/盲区当作失效清掉，不能等 60 秒。
                 String core = payload.replaceAll("\"ts\":\\d+,?", "");
                 long now = System.currentTimeMillis();
                 synchronized (PushService.this) {
-                    if (core.equals(lastCore) && now - lastPush < 60000) {
+                    if (core.equals(lastCore) && now - lastPush < (IcLink.isUp() ? 9000 : 60000)) {
                         return;
                     }
                 }
@@ -726,6 +742,8 @@ public class PushService extends Service {
 
     private String deployHost = "";
     private String lastCore = "";
+    /** 长连接诊断日志限频（30 秒一条，和遥测/推送频率无关） */
+    private long linkLogAt;
 
     /**
      * 推送序号：每次 doPush 自增。写 ext.json 前比对，不是最新就丢弃。
@@ -762,6 +780,7 @@ public class PushService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        IcLink.stop();
         if (handler != null && tick != null) handler.removeCallbacks(tick);
         if (handler != null) handler.removeCallbacks(tlTick);
         if (handler != null) handler.removeCallbacks(mirrorTick);

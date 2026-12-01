@@ -9,6 +9,7 @@ python3 tests/mirror_camera_run_host_tests.py
 python3 tests/mirror_gate_run_host_tests.py
 python3 tests/turn_lamp_run_host_tests.py
 python3 tests/mirror_overlay_run_host_tests.py
+python3 tests/link_run_host_tests.py
 python3 - <<'PY'
 import pathlib, subprocess, tempfile
 root = pathlib.Path.cwd()
