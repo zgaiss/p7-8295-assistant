@@ -282,16 +282,20 @@ public final class LocalAdb {
 
     /**
      * 通知监听组件。歌词和导航都靠它读 MediaSession。
+     *
+     * 用 getPackageName() 现拼，不要写死：包名在 qa.camera / clusterassist 之间改过一次，
+     * 写死会让「自授权通知使用权」静默失效——设置里永远查不到自己，点了也没反应。
      */
-    public static final String NOTIF_COMP =
-            "com.xiaopeng.qa.camera/com.xiaopeng.clusterassist.NavWatcher";
+    public static String notifComp(Context c) {
+        return c.getPackageName() + "/com.xiaopeng.clusterassist.NavWatcher";
+    }
 
     /** 是否已拿到通知使用权 */
     public static boolean notifGranted(Context c) {
         try {
             String v = android.provider.Settings.Secure.getString(
                     c.getContentResolver(), "enabled_notification_listeners");
-            return v != null && v.contains(NOTIF_COMP);
+            return v != null && v.contains(notifComp(c));
         } catch (Throwable t) {
             return false;
         }
@@ -309,7 +313,7 @@ public final class LocalAdb {
      */
     public static boolean grantNotificationListener(Context c) {
         try {
-            String out = shell(c, "cmd notification allow_listener " + NOTIF_COMP
+            String out = shell(c, "cmd notification allow_listener " + notifComp(c)
                     + "; settings get secure enabled_notification_listeners", 15000);
             boolean ok = out != null && out.contains("NavWatcher");
             Log.i(TAG, "自授权通知使用权: " + (ok ? "成功" : "失败"));

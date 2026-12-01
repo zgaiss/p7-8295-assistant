@@ -242,7 +242,12 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
    配置在 `config.json` 的 `video` 段：`{"enable": true, "port": 9002}`。
    **默认关闭**，且字段缺失按关闭处理——影像会盖住半屏，不能像 `popupHide` 那样"缺失即开"。
 
-   **包名要求**：车机 APK 的 applicationId 必须是 `com.xiaopeng.qa.camera`——相机服务里内置了该包名的 AVM 白名单，普通包名会被接受但不执行视角切换；Java 源码包仍是 `com.xiaopeng.clusterassist`。因此它与旧版 `com.xiaopeng.clusterassist` 不是同一个应用：升级是新装、需要重新授权相机/悬浮窗，旧版可单独卸载。
+   **包名与本机安装器**：车机 APK 的 applicationId 是 `com.xiaopeng.clusterassist`（与 Java 源码包一致）。
+   曾经改成 `com.xiaopeng.qa.camera` 以命中相机服务内置的 AVM 白名单，但本机当前固件
+   （`XMARTQXZHE28F5_V5.10.0.8814_…_USER_Release`）的安装器对这类特权包名要求平台签名，
+   `adb install` 会直接报 `INSTALL_FAILED_INVALID_APK … isPlatSigned:false cannot install: com.xiaopeng.qa.camera`，
+   而本项目只有 AOSP testkey，装不进去，因此又改回本地测试包名。代价是「qa.camera 才进 AVM 白名单」
+   这条前提不再成立，**四宫格视角切换是否仍生效需要实车按新包名复核**。
    车机端授权与视野选择（`MainActivity` / `AvmMode` / `MirrorSource`）：
    - **独立「打灯影像」设置页**：侧栏独立入口集中管理相机、仪表/车机输出和取景；「显示内容」页不再重复这些设置。
      页面顶部「相机授权」按钮优先通过已授权的 APP 内本地 ADB 执行 `pm grant ... CAMERA`（车机无法跳系统设置时也可用），失败才退回系统授权框；单独授权不会启用影像；「启用打灯影像」仍是默认关闭的总开关。
@@ -296,7 +301,7 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
        - 「复位默认」按钮恢复出厂值（右 2.0/+0.8、左 2.0/−0.8）。
        参数落在 SharedPreferences 的 `quad*` 键，进程重启后打灯时自动恢复。
      **adb 调试口**（等价、无需打开 APP）：`am broadcast -n
-     com.xiaopeng.qa.camera/com.xiaopeng.clusterassist.AvmReceiver -a
+     com.xiaopeng.clusterassist/com.xiaopeng.clusterassist.AvmReceiver -a
      com.xiaopeng.clusterassist.AVM --ei side 2 --ef zoom 2.0 --ef panx 0.8 --ef pany 0`
      （`side` 0=左右都设/1=左/2=右；`--ef zoom 0` 复位整格）。注意广播只改本次进程内存、
      不写盘，重启后以 APP 存的值为准。
