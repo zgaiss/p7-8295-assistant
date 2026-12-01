@@ -26,9 +26,10 @@ public final class NavSource {
     private static final String TAG = "P7Nav";
 
     /** logcat 里导航事件所在的 tag */
-    private static final String CMD =
-            "/system/bin/logcat -v epoch -d -t 4000"
-                    + " -s NAV_XUINavigationInfoUpload NAV_BaseGuidePanel";
+    /** 慢通道（10 秒一次）留足历史；快通道只要最近几秒，够 parseLines 拿到最新值 */
+    private static final int SLOW_LINES = 4000;
+    private static final int FAST_LINES = 400;
+    private static final String TAGS = " -s NAV_XUINavigationInfoUpload NAV_BaseGuidePanel";
 
     private static final Pattern P_EPOCH = Pattern.compile("[0-9]+\\.[0-9]+");
     private static final Pattern P_STATUS = Pattern.compile("\"naviStatus\":(\\d+)");
@@ -61,11 +62,21 @@ public final class NavSource {
     }
 
     /** 拉一次日志并解析；成功（无论有无导航）返回 true */
+    /** 10 秒慢通道：拉 4000 行历史，路口停顿时也不容易丢字段 */
     public static boolean poll(AdbClient adb) {
+        return poll(adb, SLOW_LINES);
+    }
+
+    /** 1 秒快通道：只拉最近 400 行，成本约几毫秒；变化由调用方去重后推送 */
+    public static boolean pollFast(AdbClient adb) {
+        return poll(adb, FAST_LINES);
+    }
+
+    private static boolean poll(AdbClient adb, int lines) {
         if (adb == null) return false;
         String out;
         try {
-            out = adb.shell(CMD, 9000);
+            out = adb.shell("/system/bin/logcat -v epoch -d -t " + lines + TAGS, 9000);
         } catch (Throwable t) {
             Log.w(TAG, "读导航日志失败: " + t.getMessage());
             return false;
@@ -73,6 +84,13 @@ public final class NavSource {
         if (out == null) return false;
         // 空输出说明当前没有导航事件：可能是没开导航，也可能是日志已经滚过去了。
         // 这里不清空数据，交给 fresh() 的超时判定，避免路口停顿时卡片闪烁。
+        parseLines(out);
+        return true;
+    }
+
+    /** 用一段日志文本解析（常驻代理路径，文本来自 carprobe 的 nav 命令） */
+    public static boolean pollText(String out) {
+        if (out == null) return false;
         parseLines(out);
         return true;
     }
@@ -123,6 +141,9 @@ public final class NavSource {
                     dTime = dt[1];
                     hasData = true;
                 }
+                // 日志里 stop 之后还会有新的导航数据（同一次会话里 "结束→重新开始"、
+                // 或者环形缓冲里压着上一轮 stop）：按出现顺序，后面的数据要能压掉 stop。
+                if (hasData) stop = false;
                 if (dt[2] >= 0) {
                     dArrive = fmtArrive((int) dt[2], (int) dt[3]);
                 }
@@ -143,29 +164,39 @@ public final class NavSource {
                 if (dt[2] >= 0) {
                     dArrive = fmtArrive((int) dt[2], (int) dt[3]);
                 }
+                if (hasData) stop = false;   // 同上：新的 NaviInfo 比窗口里的旧 stop 新
             }
         }
 
         if (stop) {
             stoppedAt = System.currentTimeMillis();
-            long ago = at;
-            clear();
-            Log.i(TAG, "导航结束（之前 at=" + ago + "）");
+            // 日志窗口里可能长期留着一行旧的 updateNaviStop（代理按 400 行环形缓冲，
+            // 没导航时不会滚掉），只有真的在导航（at>0）才值得清一次并记一条，
+            // 否则每秒一次就是刷屏。
+            if (at > 0) {
+                long ago = at;
+                clear();
+                Log.i(TAG, "导航结束（之前 at=" + ago + "）");
+            }
             return;
         }
         if (hasData) {
             long now = System.currentTimeMillis();
             if (now >= stoppedAt) {          // 停止之后又来了新数据 → 认为重新导航
+                // 1 秒一次轮询时值基本不变，只有真的变了才值得打一条（原来每轮都打）
+                boolean differ = (dDist >= 0 && dDist != distM)
+                        || (dTime >= 0 && dTime != timeS)
+                        || (!dArrive.isEmpty() && !dArrive.equals(arrive));
                 if (dDist >= 0) distM = dDist;
                 if (dTime >= 0) timeS = dTime;
                 if (!dArrive.isEmpty()) arrive = dArrive;
                 at = now;
                 changed = true;
+                if (differ) {
+                    Log.i(TAG, String.format(java.util.Locale.ROOT,
+                            "导航 dist=%.0fm time=%.0fs arrive=%s", distM, timeS, arrive));
+                }
             }
-        }
-        if (changed) {
-            Log.i(TAG, String.format(java.util.Locale.ROOT,
-                    "导航 dist=%.0fm time=%.0fs arrive=%s", distM, timeS, arrive));
         }
     }
 

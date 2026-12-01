@@ -452,7 +452,7 @@ public class MainActivity extends Activity {
 
         p.addView(ui.sep());
         p.addView(ui.group("数据桥（车机 → 仪表）"));
-        swBridge = addToggle(p, "启用数据桥", "", "每 5 秒推送电压、导航余量、日夜到 ext.json", prefs.bridge,
+        swBridge = addToggle(p, "启用数据桥", "", "长连接优先（HTTP :9003），连不上退回 ext.json", prefs.bridge,
                 new Setter() { @Override public void set(boolean v) { prefs.bridge = v; } });
         p.addView(ui.hint("导航/歌词需要通知使用权。本车机没有可跳转的设置页，这里用本地 adb 自动授权"));
         p.addView(ui.buttonRow(

@@ -71,6 +71,8 @@ public class Prefs {
     // 数据桥
     public boolean bridge = true;      // 是否把电压/导航/日夜推到仪表
 
+    /** 仪表端运行态长连接端口（与 config.json 的 link.port 一致；HTTP，只走内存） */
+    public int linkPort = 9003;
     public static Prefs load(Context c) {
         SharedPreferences sp = c.getSharedPreferences(SP, Context.MODE_PRIVATE);
         Prefs p = new Prefs();
@@ -120,6 +122,7 @@ public class Prefs {
         p.user = sp.getString("user", "root");
         p.pass = sp.getString("pass", "");
         p.bridge = sp.getBoolean("bridge", true);
+        p.linkPort = sp.getInt("linkPort", 9003);
         return p;
     }
 
@@ -167,6 +170,7 @@ public class Prefs {
         e.putString("user", user);
         e.putString("pass", pass);
         e.putBoolean("bridge", bridge);
+        e.putInt("linkPort", linkPort);
         e.apply();
     }
 
@@ -182,6 +186,7 @@ public class Prefs {
         p.lyricPosX = lyricPosX; p.lyricPosY = lyricPosY; p.lyricScale = lyricScale;
         p.extTtl = extTtl;
         p.host = host; p.port = port; p.user = user; p.pass = pass; p.bridge = bridge;
+        p.linkPort = linkPort;
         return p;
     }
 
@@ -240,6 +245,9 @@ public class Prefs {
                 + "\"layout\":{\"dx\":" + dx + ",\"dy\":" + dy + ",\"scale\":" + fmt(scale) + "},"
                 + "\"lyricPos\":{\"dx\":" + lyricPosX + ",\"dy\":" + lyricPosY
                 + ",\"scale\":" + String.format(java.util.Locale.ROOT, "%.2f", lyricScale) + "},"
+                // 运行态长连接（ext 内存直达 + 状态回推）。enable 恒为 true：车机是否推数据
+                // 由「数据桥」总开关控制，这里只决定仪表是否监听 :9003。
+                + "\"link\":{\"enable\":true,\"port\":" + linkPort + "},"
                 + "\"ext\":{\"ttlMs\":" + extTtl + "}"
                 + "}";
     }

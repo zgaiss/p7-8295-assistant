@@ -16,17 +16,25 @@ import android.provider.Settings;
 import android.util.Log;
 
 /**
- * 数据桥：把车机侧才有的数据（12V 电压、导航余量、日夜）每 5 秒写进仪表 /data/p7assist/ext.json。
- * 仪表端只读取本地文件，不依赖车机常连；车机不在时这些字段按 TTL 自动失效。
+ * 数据桥：把车机侧才有的数据（12V 电压、导航余量、日夜、歌词、盲区、红绿灯）
+ * 持续推给仪表。
+ *
+ * 两个通道，优先长连接（{@link IcLink}，HTTP :9003，只走内存）：
+ *   - 在线：ext 直接进仪表内存，status 由状态流回推，两边都不碰 eMMC；
+ *   - 不在线：退回原来的 ext.json / status.json 文件通道（旧仪表也还能用）。
+ * 车机不在时这些字段按 TTL 自动失效。
  */
 public class PushService extends Service {
     public static final String CH_ID = "p7bridge";
     public static volatile boolean running = false;
     public static volatile String lastInfo = "未开始";
 
-    /** 慢数据（电压/胎压/车内温度/导航）10 秒一轮即可：这些量本来按分钟级变化。
-     *  盲区走独立的常驻探针 + 变化即推，不受这个间隔影响。 */
+    /** 慢数据（电压/胎压/车内温度）的兜底节拍：常驻代理没起来时要起一次性探针（0.95 秒/次），
+     *  只能 10 秒一轮。盲区走独立的常驻探针 + 变化即推，不受这个间隔影响。 */
     private static final int INTERVAL_MS = 10000;
+    /** 常驻代理在线时的节拍：一次快照 1~5ms，1 秒一轮就能把电压/胎压/车内温度压到亚秒级。
+     *  内容没变时 doPush 内部本来就会去重，不会每秒都发。 */
+    private static final int INTERVAL_FAST_MS = 1000;
 
     private Handler handler;
     private Prefs prefs;
@@ -78,6 +86,7 @@ public class PushService extends Service {
      * 秒数由仪表端按 ext.json 的 mtime 本地走，车机不需要每秒写盘。
      */
     private volatile boolean tlBusy;
+    private long tlLogAt;
     private final Runnable tlTick = new Runnable() {
         @Override public void run() {
             int next = 2000;
@@ -89,7 +98,22 @@ public class PushService extends Service {
                     new Thread(new Runnable() {
                         @Override public void run() {
                             try {
-                                if (TlSource.poll(PushService.this)) doPush(true);
+                                long t0 = System.currentTimeMillis();
+                                // 常驻代理能读同一份日志文件：走环回（~2ms），失败再退回 adb
+                                String text = CarProbe.logText("tl");
+                                boolean viaAgent = text != null;
+                                boolean changed = viaAgent
+                                        ? TlSource.pollText(text)
+                                        : TlSource.poll(PushService.this);
+                                long ms = System.currentTimeMillis() - t0;
+                                long now = System.currentTimeMillis();
+                                if (now - tlLogAt >= 30000) {
+                                    tlLogAt = now;
+                                    Log.i("P7TL", "poll " + ms + "ms via="
+                                            + (viaAgent ? "agent" : "adb")
+                                            + " active=" + TlSource.active() + " changed=" + changed);
+                                }
+                                if (changed) doPush(true);
                             } catch (Throwable t) {
                                 Log.w("P7TL", "红绿灯轮询异常: " + t);
                             } finally {
@@ -99,12 +123,72 @@ public class PushService extends Service {
                     }).start();
                 }
                 if (prefs != null && prefs.tl) {
-                    next = TlSource.active() ? 500 : 2000;
+                    next = TlSource.active() ? 250 : 2000;
                 }
             } catch (Throwable t) {
                 Log.w("P7TL", "红绿灯 tick 异常: " + t);
             }
             handler.postDelayed(this, next);
+        }
+    };
+
+    /**
+     * 导航轮询：1 秒一次，值变了立刻推。
+     *
+     * 原来导航搭在 10 秒慢循环上（和电压/胎压同一条 adb 路径），导航卡片最多晚 10 秒。
+     * 现在慢循环只剩"兜底"，导航走这条快通道：一次 logcat -t 400（空导航时约 10~20ms），
+     * 只拉最近几秒，够拿到最新里程/时间/到达时间。
+     */
+    private volatile boolean navBusy;
+    private String lastNavCore = "";
+    private long navLogAt;
+    private final Runnable navTick = new Runnable() {
+        @Override public void run() {
+            try {
+                if (prefs != null && prefs.nav && prefs.bridge && prefs.master && !navBusy) {
+                    navBusy = true;
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            try {
+                                long t0 = System.currentTimeMillis();
+                                boolean any;
+                                // 常驻代理由一条常驻 logcat 喂数据；代理不在时退回自己起 logcat
+                                String text = CarProbe.logText("nav");
+                                if (text != null) {
+                                    any = NavSource.pollText(text);
+                                } else {
+                                    AdbClient adb = LocalAdb.ensure(PushService.this);
+                                    if (adb == null) return;
+                                    any = NavSource.pollFast(adb);
+                                }
+                                long ms = System.currentTimeMillis() - t0;
+                                if (any) {
+                                    String core = Math.round(NavSource.distM) + "|"
+                                            + Math.round(NavSource.timeS) + "|" + NavSource.arrive;
+                                    if (!core.equals(lastNavCore)) {
+                                        lastNavCore = core;
+                                        doPush(true); // 只推缓存值，跳过 adb；导航值已在 NavSource 里
+                                    }
+                                }
+                                long now = System.currentTimeMillis();
+                                if (now - navLogAt >= 30000) {
+                                    navLogAt = now;
+                                    Log.i("P7Nav", "poll " + ms + "ms fresh=" + NavSource.fresh()
+                                            + " dist=" + Math.round(NavSource.distM)
+                                            + " time=" + Math.round(NavSource.timeS));
+                                }
+                            } catch (Throwable t) {
+                                Log.w("P7Nav", "导航轮询异常: " + t);
+                            } finally {
+                                navBusy = false;
+                            }
+                        }
+                    }).start();
+                }
+            } catch (Throwable t) {
+                Log.w("P7Nav", "导航 tick 异常: " + t);
+            }
+            handler.postDelayed(this, 500);
         }
     };
 
@@ -156,12 +240,15 @@ public class PushService extends Service {
         tick = new Runnable() {
             @Override public void run() {
                 doPush();
-                handler.postDelayed(this, INTERVAL_MS);
+                // 代理在线时用 1 秒节拍（快照只要 1~5ms）；代理不在就回到 10 秒，
+                // 避免每秒起一个 0.95 秒的一次性探针。
+                handler.postDelayed(this, CarProbe.fresh() ? INTERVAL_FAST_MS : INTERVAL_MS);
             }
         };
         handler.post(tick);
         handler.post(lyricTick);
         handler.post(bsdTick);
+        handler.post(navTick);
         handler.post(tlTick);
         maybeGrantNotif();
         // 启动 15 秒后做一次仪表端版本自检：APK 覆盖升级只会换车机端代码，
@@ -291,12 +378,21 @@ public class PushService extends Service {
         final int seq = pushSeq.incrementAndGet();
         prefs = Prefs.load(this);
         if (!prefs.bridge || !prefs.master) {
+            // 数据桥关了就别占着仪表那条长连接：仪表没有客户端才会恢复写 status.json
+            IcLink.stop();
             return;
         }
         final String host = prefs.host;
         if (!host.equalsIgnoreCase(deployHost)) {
             deploy.reset();
             deployHost = host;
+        }
+        // 长连接只在这里保活：目标没变时是空操作，变了会重连（见 IcLink.start）
+        IcLink.start(host, prefs.linkPort);
+        if (System.currentTimeMillis() - linkLogAt >= 30000) {
+            linkLogAt = System.currentTimeMillis();
+            Log.i("P7Link", "up=" + IcLink.isUp() + " statusAgeMs=" + IcLink.statusAgeMs()
+                    + " err=" + IcLink.lastError());
         }
         final boolean wantVolt = prefs.volt;
         final boolean wantNav = prefs.nav;
@@ -468,11 +564,13 @@ public class PushService extends Service {
                 js.append("}");
 
                 String payload = js.toString();
-                // 内容没变就 60 秒才写一次，别每 5 秒磨一次 eMMC
+                // 内容没变就不再重复推：文件通道 60 秒一次（别每 5 秒磨一次 eMMC）；
+                // 长连接在线时降到 10 秒保底——仪表按"收到时刻 + ttlMs"判时效，
+                // 超过 TTL 就会把电压/歌词/盲区当作失效清掉，不能等 60 秒。
                 String core = payload.replaceAll("\"ts\":\\d+,?", "");
                 long now = System.currentTimeMillis();
                 synchronized (PushService.this) {
-                    if (core.equals(lastCore) && now - lastPush < 60000) {
+                    if (core.equals(lastCore) && now - lastPush < (IcLink.isUp() ? 9000 : 60000)) {
                         return;
                     }
                 }
@@ -511,6 +609,8 @@ public class PushService extends Service {
 
     private String deployHost = "";
     private String lastCore = "";
+    /** 长连接诊断日志限频（30 秒一条，和遥测/推送频率无关） */
+    private long linkLogAt;
 
     /**
      * 推送序号：每次 doPush 自增。写 ext.json 前比对，不是最新就丢弃。
@@ -547,8 +647,10 @@ public class PushService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        IcLink.stop();
         if (handler != null && tick != null) handler.removeCallbacks(tick);
         if (handler != null) handler.removeCallbacks(tlTick);
+        if (handler != null) handler.removeCallbacks(navTick);
         if (deploy != null) deploy.reset();
         super.onDestroy();
     }

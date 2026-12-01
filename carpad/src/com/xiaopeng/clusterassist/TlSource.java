@@ -127,6 +127,12 @@ public final class TlSource {
             Log.w(TAG, "读红绿灯日志失败: " + t.getMessage());
             return false;
         }
+        return pollText(out);
+    }
+
+    /** 用一段日志文本解析（常驻代理路径，文本来自 carprobe 的 tl 命令）；返回 true=相位变化 */
+    public static boolean pollText(String out) {
+        if (demo) return pollDemo();
         if (out == null || out.isEmpty()) return false;
 
         int at = out.lastIndexOf("GetLightInfo:");
