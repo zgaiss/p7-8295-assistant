@@ -69,7 +69,9 @@ public final class CoreTest {
         source.connectFail = false; source.fail = false; source.status = 0; source.conn = 0; core.sample();
         check(Boolean.TRUE.equals(prop(core).get("latest_ok")), "recovers after cycle failure");
         check(core.sequence() == 7, "seq includes failed cycles");
-        check(Core.PROPERTIES.size() == 26 && !Core.PROPERTIES.containsKey("trip_a"), "no guessed ids");
+        check(Core.PROPERTIES.size() == 29 && !Core.PROPERTIES.containsKey("trip_a"), "no guessed ids");
+        check(Core.PROPERTIES.get("volt") == 0x21601215 && Core.PROPERTIES.get("bsd_l") == 0x21402624
+                && Core.PROPERTIES.get("bsd_r") == 0x21402623, "volt/bsd ids added from p7volt");
         check(Json.encode(new Object[]{"\n\"\\\u0000", Double.NaN}).equals("[\"\\n\\\"\\\\\\u0000\",null]"), "json escapes and finite numbers");
         boolean refused = false;
         try { new Core(source, clock, 999); } catch (IllegalArgumentException e) { refused = true; }

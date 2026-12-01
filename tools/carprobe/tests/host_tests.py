@@ -58,7 +58,7 @@ class ProtocolTests(unittest.TestCase):
     def test_commands_and_http(self):
         self.assertTrue(command('ping')['ok'])
         props = command('list')['props']
-        self.assertEqual(len(props), 26)
+        self.assertEqual(len(props), 29)
         self.assertEqual(props['speed'], 0x21601225)
         self.assertNotIn('trip_a', props)
         self.assertEqual(command('get unknown')['error'], 'unknown_property')
@@ -81,7 +81,7 @@ class ProtocolTests(unittest.TestCase):
             f = s.makefile('rb')
             self.assertTrue(json.loads(f.readline())['ok'])
             self.assertEqual(list(json.loads(f.readline())['props']), ['speed'])
-            self.assertEqual(len(json.loads(f.readline())['props']), 26)
+            self.assertEqual(len(json.loads(f.readline())['props']), 29)
             self.assertTrue(json.loads(f.readline())['bye'])
             self.assertEqual(f.readline(), b'')
 
