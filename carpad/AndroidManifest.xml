@@ -1,19 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.xiaopeng.qa.camera"
-    android:versionCode="149"
-    android:versionName="2.19.5">
+    package="com.xiaopeng.clusterassist"
+    android:versionCode="150"
+    android:versionName="2.19.6">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- 转向灯/挡位：XUI contextinfo。prot=normal，装上即授予，不需要平台签名。
-         CarProperty 那条路在本车 V5.10 固件上被 CarPermissionManager 拦截。 -->
-    <uses-permission android:name="com.xiaopeng.xuimanager.permission.XUI_CONTEXTINFO" />
 
     <application
         android:label="@string/app_name"
@@ -48,20 +43,6 @@
             </intent-filter>
         </service>
 
-        <receiver
-            android:name="com.xiaopeng.clusterassist.ProbeReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.xiaopeng.clusterassist.PROBE" />
-            </intent-filter>
-        </receiver>
-        <receiver
-            android:name="com.xiaopeng.clusterassist.AvmReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.xiaopeng.clusterassist.AVM" />
-            </intent-filter>
-        </receiver>
         <receiver
             android:name="com.xiaopeng.clusterassist.BootReceiver"
             android:exported="true">

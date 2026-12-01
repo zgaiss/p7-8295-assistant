@@ -42,16 +42,6 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
 
-    private static final int REQ_MIRROR_CAMERA = 1001;
-    private static final String CAMERA_DENIED = "mirrorCameraDenied";
-    private final CameraPermissionState cameraPermission = new CameraPermissionState();
-    private AlertDialog cameraSettingsDialog, overlaySettingsDialog;
-    private final CameraPermissionState overlayPermission = new CameraPermissionState();
-    private int cameraGrantSeq, overlayGrantSeq;
-    private TextView tvCameraPermission, tvOverlayPermission;
-    private PillSwitch swMirrorOverlay;
-    private boolean permissionActivityDestroyed;
-
     private Prefs prefs;
     private Deploy deploy;
     private Ui ui;
@@ -60,8 +50,7 @@ public class MainActivity extends Activity {
 
     private final List<TextView> chips = new ArrayList<>();
     private TextView navConn, navDisp, navLyric, navChg, navDebug, navLog, tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvConnState, tvAdbAuth;
-    private ScrollView pageConn, pageDisp, pageLyric, pageDebug, pageChg, pageMirror;
-    private TextView navMirror;
+    private ScrollView pageConn, pageDisp, pageLyric, pageDebug, pageChg;
     private LinearLayout pageLog;
     private LyricPositionMap lyricMap;
     private TextView tvLyricPos, tvLyricPosState, tvLyricScale, tvTlDiag;
@@ -73,11 +62,8 @@ public class MainActivity extends Activity {
 
     private PillSwitch swMaster, swTpmsP, swTpmsD, swBsd, swTpmsHi, swCabin, swVolt, swNav, swLyric,
             swLyricBottom, swTripDist, swTripTime, swTripSpeed, swTripKwh, swDebug, swBridge, swTl,
-            swTlDemo, swMirror;
+            swTlDemo;
     private TextView tvZoomSpeed, tvZoomMs, tvScale, tvDx, tvDy, btnDayNight;
-    private TextView tvMirrorCamL, tvMirrorCamR;
-    // 取景微调步进器数值回显（左右各 zoom/panx/pany）
-    private TextView tvQZoomL, tvQPanXL, tvQPanYL, tvQZoomR, tvQPanXR, tvQPanYR;
     private EditText etHost, etPort, etUser, etPass;
 
     /** 打开「歌词显示在下方」之前，底部中央区域四个开关的状态（bit0~3），-1 = 没有备份 */
@@ -105,23 +91,11 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = Prefs.load(this);
-        // 兼容旧版已开启影像但没有授权的配置：先落盘关闭，绝不把未授权的开启态推给服务。
-        boolean restoreMirror = prefs.mirror && !hasCameraPermission();
-        if (restoreMirror) {
-            prefs.mirror = false;
-            prefs.save(this);
-        }
-        // 重建不恢复任何待授权意图；无前置条件的附加输出必须回退。
-        if (prefs.mirrorOverlay && (!prefs.mirror || !hasOverlayPermission())) {
-            prefs.mirrorOverlay = false;
-            prefs.save(this);
-        }
         deploy = new Deploy(this, prefs);
         ui = new Ui(this);
         buildUi();
         selectPage(0);
         if (prefs.bridge && prefs.master) PushService.start(this);
-        if (restoreMirror) requestMirrorEnable();
         main.postDelayed(new Runnable() {
             @Override public void run() { testConnection(false); }
         }, 350);
@@ -149,376 +123,6 @@ public class MainActivity extends Activity {
         }, 30000);
     }
 
-    private boolean permissionActivityAlive() {
-        return !permissionActivityDestroyed && !isFinishing() && !isDestroyed();
-    }
-
-    private boolean hasCameraPermission() {
-        return checkSelfPermission(android.Manifest.permission.CAMERA)
-                == android.content.pm.PackageManager.PERMISSION_GRANTED;
-    }
-
-    private boolean cameraPermanentlyDenied() {
-        // 首次请求前 shouldShow... 也为 false，必须结合真实拒绝记录；取消请求不算拒绝。
-        return getSharedPreferences(Prefs.SP, MODE_PRIVATE).getBoolean(CAMERA_DENIED, false)
-                && !shouldShowRequestPermissionRationale(android.Manifest.permission.CAMERA);
-    }
-
-    private void adbGrantCamera(final boolean enableAfter) {
-        final int seq = ++cameraGrantSeq;
-        toast("正在通过本地 ADB 授权相机，如弹窗请点允许");
-        final String pkg = getPackageName();
-        new Thread(new Runnable() {
-            @Override public void run() {
-                boolean granted = false;
-                try {
-                    LocalAdb.shell(MainActivity.this, "pm grant " + pkg + " android.permission.CAMERA", 30000);
-                    granted = checkSelfPermission(android.Manifest.permission.CAMERA)
-                            == android.content.pm.PackageManager.PERMISSION_GRANTED;
-                } catch (Throwable ignored) { }
-                final boolean ok = granted;
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!permissionActivityAlive() || seq != cameraGrantSeq) return;
-                        refreshPermissionStatus();
-                        if (ok) {
-                            if (enableAfter) applyMirrorEnabled(true);
-                            else toast("相机权限已通过本地 ADB 授予；授权操作不会开启影像");
-                        } else {
-                            toast("本地 ADB 授权失败，请先在「连接仪表」页完成 ADB 授权");
-                            handleCameraAction(enableAfter
-                                    ? cameraPermission.enable(false, cameraPermanentlyDenied())
-                                    : cameraPermission.authorize(false, cameraPermanentlyDenied()));
-                        }
-                    }
-                });
-            }
-        }, "p7-adb-grant-camera").start();
-    }
-
-    private void adbGrantOverlay(final boolean enableAfter) {
-        final int seq = ++overlayGrantSeq;
-        toast("正在通过本地 ADB 授权悬浮窗，如弹窗请点允许");
-        final String pkg = getPackageName();
-        new Thread(new Runnable() {
-            @Override public void run() {
-                boolean granted = false;
-                try {
-                    LocalAdb.shell(MainActivity.this, "appops set " + pkg + " SYSTEM_ALERT_WINDOW allow", 30000);
-                    granted = Settings.canDrawOverlays(MainActivity.this);
-                } catch (Throwable ignored) { }
-                final boolean ok = granted;
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!permissionActivityAlive() || seq != overlayGrantSeq) return;
-                        refreshPermissionStatus();
-                        if (ok) {
-                            if (enableAfter) applyOverlayEnabled(true);
-                            else toast("悬浮窗权限已通过本地 ADB 授予；授权操作不会开启输出");
-                        } else {
-                            toast("本地 ADB 授权失败，请先在「连接仪表」页完成 ADB 授权");
-                        }
-                    }
-                });
-            }
-        }, "p7-adb-grant-overlay").start();
-    }
-
-    private void requestMirrorEnable() {
-        if (!permissionActivityAlive()) return;
-        cameraGrantSeq++;
-        // 一次只允许一个权限事务持有设置返回意图，避免消费另一个设置页的返回。
-        overlayPermission.disable();
-        dismissOverlaySettingsDialog();
-        if (swMirror != null) swMirror.setCheckedSilently(prefs.mirror);
-        if (!hasCameraPermission()) {
-            adbGrantCamera(true);
-            return;
-        }
-        handleCameraAction(cameraPermission.enable(true, cameraPermanentlyDenied()));
-    }
-
-    private void requestCameraAuthorization() {
-        if (!permissionActivityAlive()) return;
-        cameraGrantSeq++;
-        overlayPermission.disable();
-        dismissOverlaySettingsDialog();
-        dismissCameraSettingsDialog();
-        if (!hasCameraPermission()) {
-            adbGrantCamera(false);
-            return;
-        }
-        handleCameraAction(cameraPermission.authorize(true, cameraPermanentlyDenied()));
-    }
-
-    private void applyMirrorEnabled(boolean enabled) {
-        if (!permissionActivityAlive()) return;
-        // 即使异步回调返回了允许，也再核对当前权限（设置/系统策略可能已经撤销）。
-        if (enabled && !hasCameraPermission()) {
-            cameraPermission.disable();
-            enabled = false;
-            toast("相机权限未授予，打灯影像保持关闭");
-        }
-        prefs.mirror = enabled;
-        if (!enabled) {
-            overlayPermission.disable();
-            dismissOverlaySettingsDialog();
-            prefs.mirrorOverlay = false;
-        }
-        prefs.save(this);
-        refreshPermissionStatus();
-        if (swMirror != null) swMirror.setCheckedSilently(enabled);
-        if (enabled && prefs.bridge && prefs.master) PushService.start(this);
-        schedulePush(120, false);
-    }
-
-    private void handleCameraAction(CameraPermissionState.Action action) {
-        if (!permissionActivityAlive()) return;
-        switch (action) {
-            case ENABLE:
-                applyMirrorEnabled(true);
-                if (prefs.mirror) toast("打灯影像已开启");
-                break;
-            case GRANTED:
-                toast("相机已授权；授权操作不会开启打灯影像");
-                break;
-            case REQUEST:
-                try {
-                    requestPermissions(new String[]{android.Manifest.permission.CAMERA}, REQ_MIRROR_CAMERA);
-                } catch (RuntimeException e) {
-                    cameraPermission.permissionResult(false, false);
-                    toast("无法请求相机权限，打灯影像保持关闭；请在应用设置中授权");
-                }
-                break;
-            case SETTINGS:
-                showCameraSettingsDialog();
-                break;
-            case DENIED:
-                if (swMirror != null) swMirror.setCheckedSilently(prefs.mirror);
-                toast("未授予相机权限；可点击相机授权重试");
-                break;
-            default:
-                break;
-        }
-        refreshPermissionStatus();
-    }
-
-    private void showCameraSettingsDialog() {
-        dismissCameraSettingsDialog();
-        if (swMirror != null) swMirror.setCheckedSilently(false);
-        final int token = cameraPermission.settingsToken();
-        cameraSettingsDialog = new AlertDialog.Builder(this)
-                .setTitle("需要相机权限")
-                .setMessage("相机权限已被拒绝且系统不再弹出授权框。请在本应用设置 → 权限中允许相机。"
-                        + (cameraPermission.enablesAfterGrant()
-                        ? "本次为开启影像：授权返回后才会开启；取消则保持关闭。"
-                        : "本次仅授权，返回不会开启打灯影像。"))
-                .setPositiveButton("前往应用设置", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        if (!permissionActivityAlive() || !cameraPermission.openSettings(token)) return;
-                        try {
-                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    android.net.Uri.parse("package:" + getPackageName())));
-                        } catch (RuntimeException e) {
-                            cameraPermission.disable();
-                            toast("无法打开应用设置，请手动为本应用允许相机权限后重新开启影像");
-                        }
-                    }
-                })
-                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        cameraPermission.cancelSettings(token);
-                    }
-                })
-                .setOnCancelListener(new DialogInterface.OnCancelListener() {
-                    @Override public void onCancel(DialogInterface dialog) {
-                        cameraPermission.cancelSettings(token);
-                    }
-                }).create();
-        cameraSettingsDialog.show();
-    }
-
-    private void dismissCameraSettingsDialog() {
-        if (cameraSettingsDialog != null) {
-            cameraSettingsDialog.dismiss();
-            cameraSettingsDialog = null;
-        }
-    }
-
-    private boolean hasOverlayPermission() {
-        return Settings.canDrawOverlays(this);
-    }
-
-    private void refreshPermissionStatus() {
-        if (tvCameraPermission != null) {
-            boolean granted = hasCameraPermission();
-            tvCameraPermission.setText(granted ? "相机权限：已授权" : "相机权限：未授权（影像不可用）");
-            tvCameraPermission.setTextColor(granted ? ui.tagGreen : ui.tagWarn);
-        }
-        if (tvOverlayPermission != null) {
-            boolean granted = hasOverlayPermission();
-            tvOverlayPermission.setText(granted ? "悬浮窗权限：已授权（仅授权不会开启输出）"
-                    : "悬浮窗权限：未授权（不影响仪表输出）");
-            tvOverlayPermission.setTextColor(granted ? ui.tagGreen : ui.tagWarn);
-        }
-        if (swMirrorOverlay != null) swMirrorOverlay.setCheckedSilently(prefs.mirrorOverlay);
-    }
-
-    private void applyOverlayEnabled(boolean enabled) {
-        if (!permissionActivityAlive()) return;
-        if (!enabled) overlayGrantSeq++;
-        // 两个权限事务互不代替：悬浮授权绝不开启总开关，也不代替相机授权。
-        prefs.mirrorOverlay = enabled && prefs.mirror && hasCameraPermission() && hasOverlayPermission();
-        prefs.save(this);
-        refreshPermissionStatus();
-        if (prefs.bridge && prefs.master) PushService.start(this);
-        schedulePush(120, false);
-    }
-
-    private void requestOverlay(boolean enable) {
-        if (!permissionActivityAlive()) return;
-        overlayGrantSeq++;
-        cameraPermission.disable();
-        dismissCameraSettingsDialog();
-        if (!enable) dismissOverlaySettingsDialog();
-        refreshPermissionStatus(); // 异步授权完成前开关不显示/持久化 true。
-        if (enable && !prefs.mirror) {
-            toast("请先开启「启用打灯影像」；悬浮窗不会自动打开总开关");
-            return;
-        }
-        if (!hasOverlayPermission()) {
-            adbGrantOverlay(enable);
-            return;
-        }
-        handleOverlayAction(enable ? overlayPermission.enable(true, true)
-                : overlayPermission.authorize(true, true));
-    }
-
-    private void handleOverlayAction(CameraPermissionState.Action action) {
-        if (!permissionActivityAlive()) return;
-        switch (action) {
-            case ENABLE:
-                applyOverlayEnabled(true);
-                if (prefs.mirrorOverlay) toast("车机悬浮窗已开启");
-                break;
-            case GRANTED:
-                toast("悬浮窗已授权；授权操作不会开启输出");
-                break;
-            case SETTINGS:
-                showOverlaySettingsDialog();
-                break;
-            case DENIED:
-                toast("未授予悬浮窗权限，悬浮输出保持关闭");
-                break;
-            default:
-                break;
-        }
-        refreshPermissionStatus();
-    }
-
-    private void showOverlaySettingsDialog() {
-        dismissOverlaySettingsDialog();
-        final int token = overlayPermission.settingsToken();
-        overlaySettingsDialog = new AlertDialog.Builder(this)
-                .setTitle("需要悬浮窗权限")
-                .setMessage("请在系统设置中允许本应用显示在其他应用上层。"
-                        + (overlayPermission.enablesAfterGrant()
-                        ? "返回时会重新核验权限；仅总开关仍开启时启用车机悬浮窗。取消则保持关闭。"
-                        : "本次仅授权，返回不会开启打灯影像或悬浮输出。"))
-                .setPositiveButton("前往悬浮窗设置", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        if (!permissionActivityAlive() || !overlayPermission.openSettings(token)) return;
-                        try {
-                            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                    android.net.Uri.parse("package:" + getPackageName())));
-                        } catch (RuntimeException e) {
-                            overlayPermission.disable();
-                            toast("无法打开悬浮窗设置，请手动授权后重新开启");
-                        }
-                    }
-                })
-                .setNegativeButton("取消", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface dialog, int which) {
-                        overlayPermission.cancelSettings(token);
-                    }
-                })
-                .setOnCancelListener(new DialogInterface.OnCancelListener() {
-                    @Override public void onCancel(DialogInterface dialog) {
-                        overlayPermission.cancelSettings(token);
-                    }
-                }).create();
-        overlaySettingsDialog.show();
-    }
-
-    private void dismissOverlaySettingsDialog() {
-        if (overlaySettingsDialog != null) {
-            overlaySettingsDialog.dismiss();
-            overlaySettingsDialog = null;
-        }
-    }
-
-    private void refreshOverlayPermission() {
-        boolean granted = hasOverlayPermission();
-        if (prefs.mirrorOverlay && (!granted || !prefs.mirror)) {
-            overlayPermission.disable();
-            applyOverlayEnabled(false);
-            toast("悬浮窗权限或总开关已关闭，悬浮输出已回退为关闭");
-        }
-        handleOverlayAction(overlayPermission.resumed(granted));
-        refreshPermissionStatus();
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQ_MIRROR_CAMERA || !permissionActivityAlive()) return;
-        int index = -1;
-        if (permissions != null) {
-            for (int i = 0; i < permissions.length; i++) {
-                if (android.Manifest.permission.CAMERA.equals(permissions[i])) { index = i; break; }
-            }
-        }
-        boolean hasResult = index >= 0 && grantResults != null && index < grantResults.length;
-        boolean granted = hasResult
-                && grantResults[index] == android.content.pm.PackageManager.PERMISSION_GRANTED
-                && hasCameraPermission();
-        if (hasResult) {
-            getSharedPreferences(Prefs.SP, MODE_PRIVATE).edit()
-                    .putBoolean(CAMERA_DENIED, !granted).apply();
-        }
-        handleCameraAction(cameraPermission.permissionResult(granted,
-                hasResult && !granted && cameraPermanentlyDenied()));
-    }
-
-    @Override
-    protected void onPause() {
-        cameraPermission.paused();
-        overlayPermission.paused();
-        super.onPause();
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (prefs == null || !permissionActivityAlive()) return;
-        refreshCameraPermission();
-        refreshOverlayPermission();
-    }
-
-    private void refreshCameraPermission() {
-        boolean granted = hasCameraPermission();
-        // 设置中授权后清掉拒绝记忆：以后系统撤权时仍可先尝试标准授权框。
-        if (granted) getSharedPreferences(Prefs.SP, MODE_PRIVATE).edit()
-                .putBoolean(CAMERA_DENIED, false).apply();
-        if (prefs.mirror && !granted) {
-            cameraPermission.disable();
-            applyMirrorEnabled(false);
-            toast("相机权限已撤销，打灯影像已关闭");
-        }
-        // 仅消费当前实例明确打开设置、实际离开并返回的那一次意图。
-        // 取消对话框、关闭影像、销毁或仅从后台回来，都不能因后来授权而自行开启。
-        handleCameraAction(cameraPermission.resumed(granted));
-    }
 
     /** 刷新「本地ADB授权」卡片：文字 + 按状态着色（绿=已授权，橙=等待确认，红=未授权） */
     private void refreshAdbAuth() {
@@ -566,8 +170,6 @@ public class MainActivity extends Activity {
         side.addView(navChg);
         side.addView(navDebug);
         side.addView(navLog);
-        navMirror = navItem("打灯影像", 6);
-        side.addView(navMirror);
 
         LinearLayout master = new LinearLayout(this);
         master.setOrientation(LinearLayout.HORIZONTAL);
@@ -645,8 +247,6 @@ public class MainActivity extends Activity {
         content.addView(pageChg);
         content.addView(pageDebug);
         content.addView(pageLog);
-        pageMirror = scrollPage(buildMirrorPage());
-        content.addView(pageMirror);
         right.addView(content, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
@@ -709,12 +309,12 @@ public class MainActivity extends Activity {
     }
 
     private void selectPage(int i) {
-        // 保留旧索引：0连接 1显示 2调试 3日志 4歌词位置 5充电模式；末尾新增6打灯影像。
-        View[] pages = {pageConn, pageDisp, pageDebug, pageLog, pageLyric, pageChg, pageMirror};
+        // 索引：0连接 1显示 2调试 3日志 4歌词位置 5充电模式。
+        View[] pages = {pageConn, pageDisp, pageDebug, pageLog, pageLyric, pageChg};
         for (int k = 0; k < pages.length; k++) {
             pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
         }
-        TextView[] navs = {navConn, navDisp, navDebug, navLog, navLyric, navChg, navMirror};
+        TextView[] navs = {navConn, navDisp, navDebug, navLog, navLyric, navChg};
         for (int k = 0; k < navs.length; k++) {
             boolean on = k == i;
             navs[k].setTextColor(on ? ui.textTitle : ui.textNav);
@@ -725,10 +325,6 @@ public class MainActivity extends Activity {
         if (i == 3) refreshLog();
         if (i == 4) refreshLyricPosState();
         if (i == 5) refreshChargePageState();
-        if (i == 6) {
-            refreshCameraPermission();
-            refreshOverlayPermission();
-        }
     }
 
     // ---------------- 页 1：连接仪表 ----------------
@@ -910,103 +506,6 @@ public class MainActivity extends Activity {
                         toast("卸载命令已复制");
                     }
                 })));
-        return p;
-    }
-
-    // ---------------- 页 7：打灯影像（权限 + 仪表 / 悬浮输出 + 共用取景） ----------------
-    // 老页面的索引和远端 video.enable 保持不变。
-    private LinearLayout buildMirrorPage() {
-        LinearLayout p = pageRoot();
-        p.addView(ui.pageHeader("打灯影像", pageChip()));
-        p.addView(ui.group("权限（授权不等于启用影像）"));
-        tvCameraPermission = ui.hint("");
-        p.addView(tvCameraPermission);
-        p.addView(ui.buttonRow(ui.button("相机授权", true, new View.OnClickListener() {
-            @Override public void onClick(View v) { requestCameraAuthorization(); }
-        })));
-        tvOverlayPermission = ui.hint("");
-        p.addView(tvOverlayPermission);
-        p.addView(ui.buttonRow(ui.button("悬浮窗授权", false, new View.OnClickListener() {
-            @Override public void onClick(View v) { requestOverlay(false); }
-        })));
-        p.addView(ui.hint("相机用于采集影像；悬浮窗权限仅用于车机屏附加输出。两项授权相互独立，单独授权均不会打开总开关。"));
-
-        p.addView(ui.group("影像输出"));
-        // 授权异步完成前不得复用 toggle() 的无条件 save/push。
-        LinearLayout mirror = ui.toggleItem("启用打灯影像", "总开关",
-                "打左/右转向灯时推送该侧画面到仪表半屏（960×540），松灯约 1 秒撤区。首次开启需相机权限。\n"
-                        + "倒挡、未知挡位优先让位，不采集/显示；双闪不触发。需要仪表端 2.14.0+。",
-                prefs.mirror, new PillSwitch.OnChange() {
-                    @Override public void onChanged(PillSwitch sw, boolean checked) {
-                        if (syncing || !permissionActivityAlive()) return;
-                        if (checked) {
-                            requestMirrorEnable();
-                        } else {
-                            cameraPermission.disable();
-                            dismissCameraSettingsDialog();
-                            applyMirrorEnabled(false);
-                        }
-                    }
-                });
-        swMirror = (PillSwitch) mirror.getTag();
-        p.addView(mirror);
-        LinearLayout overlay = ui.toggleItem("车机悬浮窗", "附加输出",
-                "需先开启上方总开关并授予悬浮窗权限；不自动开启总开关。关闭总开关会同时关闭此项。\n"
-                        + "与仪表共享同一相机流、同一左右视野和取景设置，不另开相机；倒挡和未知挡位均让位原厂影像。",
-                prefs.mirrorOverlay, new PillSwitch.OnChange() {
-                    @Override public void onChanged(PillSwitch sw, boolean checked) {
-                        if (syncing || !permissionActivityAlive()) return;
-                        if (checked) requestOverlay(true);
-                        else {
-                            overlayPermission.disable();
-                            dismissOverlaySettingsDialog();
-                            applyOverlayEnabled(false);
-                        }
-                    }
-                });
-        swMirrorOverlay = (PillSwitch) overlay.getTag();
-        p.addView(overlay);
-        p.addView(ui.hint("16:9 侧边窗，左灯在左、右灯在右；不接收触摸、不抢焦点，需在本页关闭；断流 800ms 自动撤窗。\n"
-                + "悬浮窗只是附加显示，不替代仪表输出。授权取消、未授权返回或权限被系统收回时保持/回退为关闭，不循环弹窗。请勿依赖辅助影像判断行车安全。"));
-        p.addView(ui.hint("双击悬浮窗可在任何挡位进入编辑：拖动画面移动、拖右下角缩放，双击或点左上角“完成”退出；左右位置分别保存，大小两边共用。"
-                + "行驶中请勿编辑，避免遮挡或误触。"));
-        p.addView(ui.buttonRow(ui.button("重置悬浮窗大小和位置", false, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                prefs.ovW = -1;
-                prefs.ovLeftX = prefs.ovLeftY = -1;
-                prefs.ovRightX = prefs.ovRightY = -1;
-                prefs.save(MainActivity.this);
-                schedulePush(120, false);
-                toast("已重置悬浮窗大小和位置");
-            }
-        })));
-        p.addView(ui.group("相机与视角（仪表 / 悬浮窗共用）"));
-        p.addView(toggle("鱼眼视角", "四路鱼眼",
-                "开：请求四路鱼眼并检查参数模式，未确认则不推流；松灯有条件尝试还原，倒挡优先让位。\n"
-                        + "关：不切换视角，原样显示下方手动相机流。首次使用须驻车确认真实左右视野。",
-                prefs.mirrorAvm,
-                new Setter() { @Override public void set(boolean v) { prefs.mirrorAvm = v; } }));
-        LinearLayout mcL = ui.stepperItem("影像源 · 左灯相机", "id " + prefs.mirrorCamL,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { bumpMirrorCam(true, -1); }
-                },
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { bumpMirrorCam(true, 1); }
-                });
-        tvMirrorCamL = (TextView) mcL.getTag();
-        p.addView(mcL);
-        LinearLayout mcR = ui.stepperItem("影像源 · 右灯相机", "id " + prefs.mirrorCamR,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { bumpMirrorCam(false, -1); }
-                },
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { bumpMirrorCam(false, 1); }
-                });
-        tvMirrorCamR = (TextView) mcR.getTag();
-        p.addView(mcR);
-        p.addView(ui.hint("仅关闭鱼眼视角时使用手动 id（0~7）；开启鱼眼时左右灯共用 AVM 合成流。请驻车标定，勿行驶中调试"));
-        buildQuadCropUi(p);
-        refreshPermissionStatus();
         return p;
     }
 
@@ -2209,137 +1708,6 @@ public class MainActivity extends Activity {
 
     private interface Setter { void set(boolean v); }
 
-    /** 相机 id 在 0~7 之间循环；改完立刻存盘，轮询下一拍就用新值。 */
-    private void bumpMirrorCam(boolean left, int delta) {
-        int n = 8;
-        int v = left ? prefs.mirrorCamL : prefs.mirrorCamR;
-        v = ((v + delta) % n + n) % n;
-        if (left) prefs.mirrorCamL = v; else prefs.mirrorCamR = v;
-        prefs.save(this);
-        TextView tv = left ? tvMirrorCamL : tvMirrorCamR;
-        if (tv != null) tv.setText("id " + v);
-    }
-
-    // ===== 取景微调 UI（四宫格鱼眼放大车尾）=====
-
-    /** 参数种类：缩放 / 左右偏 / 上下偏。 */
-    private static final int Q_ZOOM = 0, Q_PANX = 1, Q_PANY = 2;
-
-    /** 构建「取景微调」区：总开关 + 左右各三组步进器 + 说明 + 复位。 */
-    private void buildQuadCropUi(LinearLayout p) {
-        p.addView(ui.group("取景微调（放大车尾，舍弃车头）"));
-        LinearLayout sw = toggle("取景微调", "实时生效",
-                "开：四宫格里把该侧鱼眼按下面的参数放大、往车尾偏。\n"
-                        + "关：整格显示该侧完整鱼眼，不做任何偏向。",
-                prefs.quadCropEnable,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.quadCropEnable = v;
-                    MirrorSource.setQuadCropEnabled(v);
-                } });
-        p.addView(sw);
-
-        // 左灯（panx 为负=窗口左移，因左后鱼眼车尾在画面左侧）
-        p.addView(ui.hint("— 左灯（打左转向灯）—"));
-        tvQZoomL = quadStepperRow(p, "左 · 放大倍数", 1);
-        tvQPanXL = quadStepperRow(p, "左 · 左右偏向", 2);
-        tvQPanYL = quadStepperRow(p, "左 · 上下偏向", 3);
-
-        // 右灯（panx 为正=窗口右移）
-        p.addView(ui.hint("— 右灯（打右转向灯）—"));
-        tvQZoomR = quadStepperRow(p, "右 · 放大倍数", 4);
-        tvQPanXR = quadStepperRow(p, "右 · 左右偏向", 5);
-        tvQPanYR = quadStepperRow(p, "右 · 上下偏向", 6);
-
-        p.addView(ui.buttonRow(
-                ui.button("复位默认", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) { resetQuadCrop(); }
-                })));
-        p.addView(ui.hint("放大 1.0=整格原样，越大车尾越大（1.0~3.0）。"
-                + "偏向 −1~+1：把取景窗往该方向挪，正=右/下，负=左/上。"
-                + "左右鱼眼互为镜像，两侧偏向值通常互为相反数。改完实时生效并自动保存。"));
-    }
-
-    /**
-     * 加一行步进器。slot 编码：1/2/3 = 左灯 zoom/panx/pany，4/5/6 = 右灯 zoom/panx/pany。
-     * 返回数值 TextView 供回显。
-     */
-    private TextView quadStepperRow(LinearLayout p, final String label, final int slot) {
-        final int side = slot <= 3 ? 1 : 2;
-        final int kind = (slot - 1) % 3;   // 0=zoom 1=panx 2=pany
-        LinearLayout row = ui.stepperItem(label, quadValueText(slot),
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { bumpQuad(slot, side, kind, -1); }
-                },
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { bumpQuad(slot, side, kind, +1); }
-                });
-        p.addView(row);
-        return (TextView) row.getTag();
-    }
-
-    /** 按 0.1 步进改一个取景参数，夹到合法区间，实时下发 MirrorSource 并存盘。 */
-    private void bumpQuad(int slot, int side, int kind, int dir) {
-        float step = 0.1f * dir;
-        switch (kind) {
-            case Q_ZOOM:
-                if (side == 1) prefs.quadZoomL = clamp(prefs.quadZoomL + step, 1f, 3f);
-                else prefs.quadZoomR = clamp(prefs.quadZoomR + step, 1f, 3f);
-                break;
-            case Q_PANX:
-                if (side == 1) prefs.quadPanXL = clamp(prefs.quadPanXL + step, -1f, 1f);
-                else prefs.quadPanXR = clamp(prefs.quadPanXR + step, -1f, 1f);
-                break;
-            case Q_PANY:
-                if (side == 1) prefs.quadPanYL = clamp(prefs.quadPanYL + step, -1f, 1f);
-                else prefs.quadPanYR = clamp(prefs.quadPanYR + step, -1f, 1f);
-                break;
-        }
-        // 实时生效：当前正在推流时下一帧就按新参数裁
-        MirrorSource.setQuadCrop(side,
-                side == 1 ? prefs.quadZoomL : prefs.quadZoomR,
-                side == 1 ? prefs.quadPanXL : prefs.quadPanXR,
-                side == 1 ? prefs.quadPanYL : prefs.quadPanYR);
-        prefs.save(this);
-        refreshQuadViews();
-    }
-
-    private static float clamp(float v, float lo, float hi) {
-        return v < lo ? lo : (v > hi ? hi : v);
-    }
-
-    /** 复位成出厂默认（右 2.0/+0.8，左 2.0/-0.8，上下 0）。 */
-    private void resetQuadCrop() {
-        prefs.quadCropEnable = true;
-        prefs.quadZoomL = 2.0f; prefs.quadPanXL = -0.8f; prefs.quadPanYL = 0f;
-        prefs.quadZoomR = 2.0f; prefs.quadPanXR = +0.8f; prefs.quadPanYR = 0f;
-        MirrorSource.setQuadCropEnabled(true);
-        MirrorSource.applyFromPrefs(prefs);
-        prefs.save(this);
-        refreshQuadViews();
-        syncProjectButtons();
-    }
-
-    private String quadValueText(int slot) {
-        int side = slot <= 3 ? 1 : 2;
-        int kind = (slot - 1) % 3;
-        if (kind == Q_ZOOM) return String.format("%.1f×", side == 1 ? prefs.quadZoomL : prefs.quadZoomR);
-        if (kind == Q_PANX) return fmtPan(side == 1 ? prefs.quadPanXL : prefs.quadPanXR);
-        return fmtPan(side == 1 ? prefs.quadPanYL : prefs.quadPanYR);
-    }
-
-    private static String fmtPan(float v) {
-        return (v > 0 ? "+" : "") + String.format("%.1f", v);
-    }
-
-    private void refreshQuadViews() {
-        if (tvQZoomL != null) tvQZoomL.setText(quadValueText(1));
-        if (tvQPanXL != null) tvQPanXL.setText(quadValueText(2));
-        if (tvQPanYL != null) tvQPanYL.setText(quadValueText(3));
-        if (tvQZoomR != null) tvQZoomR.setText(quadValueText(4));
-        if (tvQPanXR != null) tvQPanXR.setText(quadValueText(5));
-        if (tvQPanYR != null) tvQPanYR.setText(quadValueText(6));
-    }
-
     private LinearLayout toggle(String title, String tag, String desc, boolean val, final Setter setter) {
         return ui.toggleItem(title, tag, desc, val, new PillSwitch.OnChange() {
             @Override public void onChanged(PillSwitch sw, boolean checked) {
@@ -2983,11 +2351,6 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        permissionActivityDestroyed = true;
-        cameraPermission.destroy();
-        overlayPermission.destroy();
-        dismissCameraSettingsDialog();
-        dismissOverlaySettingsDialog();
         super.onDestroy();
         // recreate() 换昼夜配色时，旧实例的循环任务必须停掉：
         // 否则 refreshAdbAuth / 连接自检还挂在旧对象上继续跑。
