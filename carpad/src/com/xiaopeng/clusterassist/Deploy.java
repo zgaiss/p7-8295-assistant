@@ -639,6 +639,9 @@ public class Deploy {
             try {
                 ftp().mkdir(cand);
                 ftp().put(cand + "/full-cleanup.sh", readAsset("full-cleanup.sh"));
+                // 原厂 rc.local 内置副本：设备上那份备份可能被 install-autostart.sh
+                // 每次开机 cp 出新的、RTC 撞名后被覆盖，所以不能只依赖设备
+                ftp().put(cand + "/rc.local.factory", readAsset("rc.local.factory"));
                 dir = cand;
                 break;
             } catch (Throwable t) {

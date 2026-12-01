@@ -304,7 +304,9 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - 先 `p7assistctl stop` 优雅停，再校验 fb1 是否全零（`dd` 与 `/dev/zero` 比 md5）；`kill -9` 时 daemon 的 `restore()` 不执行，
       前景层最后一帧会一直留在屏上；
     - 删 `/data/p7assist` 走「同分区 `mv` → `sync` → `rm -rf`」，rename 是原子操作，进程还在写日志时也不会留下半个目录；
-    - `rc.local` 用 193 B 原厂备份原子替换（临时名 → `sync` → `mv -f`），并清掉 `/etc/rc.d` 里累积的 `rc.local.bak.*`；
+    - `rc.local` 原子替换（临时名 → `sync` → `mv -f`），还原源按优先级取：设备上的原厂备份 → **APK 内置副本**
+      （`assets/rc.local.factory`，193 B，md5 `bb38dcb1…`）→ 第一份不含自启行的备份）；并清掉 `/etc/rc.d` 里累积的 `rc.local.bak.*`；
+      内置副本是必须的：`install-autostart.sh` 每次开机都先 `cp` 再 `grep`，RTC 不走时时间戳撞名会把设备上唯一那份原厂备份覆盖掉；
       任何退出路径都以 `remount,ro` 收尾（`trap` + 成功路径内联双保险）；
     - 车机侧清 `/data/local/tmp`（保留 `adbkey`/`.studio`/`bin.mt.plus`/`shizuku`/`dalvik-cache` 白名单）与 `Download` 里的测试包
       （只留最新一个 `P7ClusterAssist_*.apk` 作回滚）。
@@ -353,6 +355,7 @@ carpad/
     chargeanm/*.jpg        逐帧投屏兜底帧
     Alibaba-PuHuiTi-Regular.ttf   中文字体
     full-cleanup.sh        彻底清理脚本（传到 /data/.p7cleanup 执行，见第四节第 11 条）
+    rc.local.factory       原厂 rc.local 内置副本（193 B，md5 bb38dcb1…，清理时回滚用）
     install-autostart.sh uninstall-autostart.sh   rc.local 自启安装/移除
   res/ AndroidManifest.xml build.sh build-mac.sh
 

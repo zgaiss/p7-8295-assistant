@@ -128,6 +128,10 @@ else
 fi
 
 # 只认 md5 等于原厂值的那份备份；退而求其次才用「不含自启行」的第一份
+# 还原源优先级：设备上的原厂备份 → APK 内置副本 → 第一份「不含自启行」的备份。
+# 内置副本是必需的：install-autostart.sh 每次开机都先 cp 再 grep，RTC 不走时
+# 时间戳撞名会把唯一那份 193 B 原厂备份覆盖成含自启行的 259 B 修改版。
+BUILTIN=$BASE/rc.local.factory
 SRC=""
 FIRST=""
 for f in "$BAKP"*; do
@@ -139,6 +143,10 @@ for f in "$BAKP"*; do
         break
     fi
 done
+if [ -z "$SRC" ] && [ -f "$BUILTIN" ] \
+   && [ "$(md5sum "$BUILTIN" | cut -d' ' -f1)" = "$FACTORY_MD5" ]; then
+    SRC=$BUILTIN
+fi
 [ -n "$SRC" ] || SRC=$FIRST
 
 if [ -f "$RC" ]; then
@@ -156,7 +164,11 @@ if [ -f "$RC" ]; then
                     after=$(md5sum "$RC" 2>/dev/null | cut -d' ' -f1)
                     if [ "$after" = "$want" ]; then
                         if [ "$want" = "$FACTORY_MD5" ]; then
-                            say "STEP=rc_local STATUS=OK 原厂备份 $(basename "$SRC")"
+                            if [ "$SRC" = "$BUILTIN" ]; then
+                                say "STEP=rc_local STATUS=OK 内置原厂副本"
+                            else
+                                say "STEP=rc_local STATUS=OK 原厂备份 $(basename "$SRC")"
+                            fi
                         else
                             say "STEP=rc_local STATUS=WARN 用非原厂备份还原 $(basename "$SRC") $want"
                         fi
