@@ -90,6 +90,8 @@ python3 tools/build_version.py prepare --out /tmp/p7-instrument-build
 `checkClusterVersion` 的versionName相等判断决定：与APK版本不等时驻车触发上传，
 成功采用同版本新构建后停止重复推送。这里没有改动FTP升级安全机制。
 
+---
+
 ## 三、充电动画：为什么用"本地播放器"而不是推帧
 
 这是本版最大的改动，也是踩了很多坑换来的。
