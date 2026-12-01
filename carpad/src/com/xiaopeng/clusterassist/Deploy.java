@@ -633,7 +633,7 @@ public class Deploy {
      */
     private boolean cleanupInstrument(StringBuilder d) {
         // 脚本目录优先用隐藏名；个别 FTP 拒绝点目录时退到普通目录。
-        // 脚本自己用 dirname $0 定位 result.txt，所以这里给哪个目录它都能对上。
+        // 脚本自己用 dirname $0 定位 result.txt，所以给哪个目录它都能对上。
         String dir = null;
         for (String cand : new String[]{".p7cleanup", "p7cleanup_tmp"}) {
             try {
@@ -646,6 +646,8 @@ public class Deploy {
                 break;
             } catch (Throwable t) {
                 d.append("上传到 ").append(cand).append(" 失败: ").append(t.getMessage()).append("\n");
+                // 上一条连接可能已经断了，换候选目录时必须换一条新连接，否则连 MKD 都发不出去
+                reset();
             }
         }
         if (dir == null) {
@@ -654,8 +656,9 @@ public class Deploy {
         }
 
         final String base = "/data/" + dir;
+        final String resultPath = base + "/result.txt";
         try {
-            String launch = "rm -f " + base + "/result.txt; "
+            String launch = "rm -f " + resultPath + "; "
                     + "setsid sh " + base + "/full-cleanup.sh </dev/null >/dev/null 2>&1 & "
                     + "echo CLEAN_STARTED";
             String r = execViaInstrument(launch, d);
@@ -666,22 +669,37 @@ public class Deploy {
 
             String res = null;
             long end = System.currentTimeMillis() + CLEANUP_WAIT_MS;
+            int turn = 0;
             while (System.currentTimeMillis() < end) {
+                long sz = -1;
                 try {
-                    // 先 SIZE 探活：文件不存在时 Ftp.get() 会丢掉连接重建，
-                    // 600ms 一轮轮询能把 FTP 打成一串重复登录。
-                    if (ftp().size(base + "/result.txt") > 0) {
-                        byte[] b = ftp().get(base + "/result.txt");
+                    sz = ftp().size(resultPath);
+                } catch (Throwable ignored) { }
+                if (sz > 0) {
+                    try {
+                        byte[] b = ftp().get(resultPath);
                         String s = b == null ? "" : new String(b, "UTF-8");
                         if (s.contains("CLEANUP_OK") || s.contains("CLEANUP_PARTIAL")) {
                             res = s;
                             break;
                         }
+                    } catch (Throwable t) {
+                        reset();
                     }
-                } catch (Throwable ignored) { }
+                } else if (turn % 8 == 7) {
+                    // size() 回 -1 分不清「文件还没写」和「连接半死」，隔几轮换一条连接
+                    reset();
+                }
+                turn++;
                 try { Thread.sleep(600); } catch (Throwable ignored) { }
             }
             if (res == null) {
+                // 结果文件没取到不代表没清干净：直接问仪表现在是什么状态
+                Boolean clean = verifyCleanState(d);
+                if (clean != null && clean) {
+                    d.append("结果文件未取到，按仪表实际状态判定：已清理\n");
+                    return true;
+                }
                 d.append("等待清理结果超时\n");
                 return false;
             }
@@ -689,10 +707,34 @@ public class Deploy {
             // 结论要求：出现 CLEANUP_OK，且没有任何一步报 FAIL（WARN 允许，但会留在清单里）
             return res.contains("CLEANUP_OK") && !res.contains("STATUS=FAIL");
         } finally {
-            // 成功、超时、异常都不把脚本和 result.txt 留在仪表上
-            execViaInstrument("rm -rf " + base, new StringBuilder());
+            // 成功、超时、异常都不把脚本和 result.txt 留在仪表上；失败就换连接重试
+            for (int k = 0; k < 3; k++) {
+                String rm = execViaInstrument("rm -rf /data/.p7cleanup /data/p7cleanup_tmp && echo RM_OK",
+                        new StringBuilder());
+                if (rm != null && rm.contains("RM_OK")) break;
+                reset();
+            }
             reset();
         }
+    }
+
+    /**
+     * 兜底复核：result.txt 读不到时，直接查仪表真实状态。
+     * 返回 null 表示通道不通、判断不了。
+     */
+    private Boolean verifyCleanState(StringBuilder d) {
+        String cmd = "echo -n 'DIR='; "
+                + "if [ -d /data/p7assist ]; then echo STILL; else echo GONE; fi; "
+                + "echo -n 'PROC='; "
+                + "if [ -n \"$(pidof p7assist)\" ]; then echo ALIVE; else echo NONE; fi; "
+                + "echo -n 'RC='; md5sum /etc/rc.d/rc.local 2>/dev/null | cut -d' ' -f1; "
+                + "if grep -qE ' / [a-z0-9]+ ro' /proc/mounts; then echo 'RO=YES'; else echo 'RO=NO'; fi";
+        String out = execViaInstrument(cmd, d);
+        if (out == null || out.trim().length() == 0) return null;
+        d.append(out.trim()).append("\n");
+        return out.contains("DIR=GONE") && out.contains("PROC=NONE")
+                && out.contains("RC=bb38dcb1abdce5a5b330c36ae731e45c")
+                && out.contains("RO=YES");
     }
 
     /** 车机侧残留：/data/local/tmp 白名单外清空；Download 只留最新一个回滚包 */
@@ -700,7 +742,7 @@ public class Deploy {
         String tmp = "T=/data/local/tmp; mkdir -p $T/.p7trash; "
                 + "for f in \"$T\"/* \"$T\"/.[!.]*; do b=${f##*/}; "
                 + "case \"$b\" in adbkey|adbkey.pub|.studio|bin.mt.plus|shizuku|dalvik-cache"
-                + "|p7volt.jar|p7bsd.jar|.p7trash) continue;; esac; "
+                + "|p7volt.jar|p7bsd.jar|p7bsd.state|.p7trash) continue;; esac; "
                 + "[ -e \"$f\" ] || continue; mv \"$f\" \"$T/.p7trash/\" 2>/dev/null; done; "
                 + "sync; rm -rf \"$T/.p7trash\"; echo TMP_OK";
         String dl = "D=/sdcard/Download; mkdir -p /sdcard/.p7trash; "
@@ -708,7 +750,7 @@ public class Deploy {
                 + "for f in $D/P7ClusterAssist_*.apk $D/p7assist-*.apk $D/P7Assist-*.apk "
                 + "$D/P7Assistant_*.apk $D/P7_ViewAssist*.apk $D/P7_lyric*.apk $D/P7_v*.apk "
                 + "$D/diplay-*.apk $D/opultra-*.apk $D/ICCast*.apk $D/p7v*.apk $D/lyric*.apk "
-                + "$D/仪表*.apk; do "
+                + "$D/P7test_*.apk $D/仪表*.apk; do "
                 + "[ \"$f\" = \"$KEEP\" ] && continue; [ -f \"$f\" ] || continue; "
                 + "mv \"$f\" /sdcard/.p7trash/ 2>/dev/null; done; "
                 + "sync; rm -rf /sdcard/.p7trash; echo DL_OK";

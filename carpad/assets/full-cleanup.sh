@@ -240,3 +240,6 @@ if [ "$FAILED" = "0" ]; then
 else
     say "CLEANUP_PARTIAL"
 fi
+
+# 兜底自清：App 读完 result.txt 会自己删目录；万一 App 被杀或删失败，两分钟后这里兜一下
+( sleep 120; rm -rf "$BASE" ) >/dev/null 2>&1 &
