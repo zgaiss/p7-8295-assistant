@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.21.0）
+# P7 仪表助手 · 源码（v2.22.0）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.21.0 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 151）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.0 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 152）。
 
 ---
 
@@ -9,7 +9,7 @@
 | 目录 | 语言 | 跑在哪 | 作用 |
 |---|---|---|---|
 | `carpad/` | Java（无 Gradle，aapt2 + javac + d8 直接打） | 车机 Android | 读车况/媒体信息，通过 HTTP 长连接把电压/歌词/盲区/红绿灯等运行态数据推给仪表内存（部署升级仍走 FTP）；充电资源部署；托管 shell UID 的常驻数据代理（carprobe） |
-| `instrument/` | Go（交叉编译到 linux/arm） | 仪表 i.MX6（Linux 3.0.35） | 直接写 fb1 前景层，画胎压/歌词/盲区/导航/红绿灯/充电页文字；提供 :9003 长连接（ext 只进内存、状态经同一条流回推） |
+| `instrument/` | Go（交叉编译到 linux/arm） | 仪表 i.MX6（Linux 3.0.35） | 直接写 fb1 前景层，画胎压/歌词/盲区/导航/红绿灯/充电页文字；本地读 ECluster D-Bus 做弹窗避让；提供 :9003 长连接（ext 只进内存、状态经同一条流回推） |
 
 两边通过 **车机发起的 HTTP 长连接（172.20.1.40:9003）**、**仪表侧 FTP（172.20.1.40:2221，root/空密码，chroot 在 /data）** 和 **30510 管理通道**交换数据。
 
@@ -266,6 +266,26 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - **盲区仍走 p7bsd 常驻探针**（100ms、SystemProperties），没有并入这个代理：CarProperty 的 BSD 更新率还没验证，搬过去可能更慢。
 
 
+13. **原厂弹窗避让、导航卡左右、歌词滚动**（#57）。
+
+    三件事都在仪表端完成，车机只下发开关，不新增 adb logcat 流：
+
+    - **弹窗避让**：`popup.go` 用 ECluster D-Bus 的 `host_icm_osdshow` / `host_icm_wheel_key` / `host_icm_sync_signal` /
+      `host_icm_bluetooth_phone` / `host_egear_n_remind` / `host_bcm_door` / `host_vcu_current_gearlev` /
+      `host_eradar_display_state` / `host_mcu_eautopilot_tips_id` / `host_mcu_eacc_cc_light` 判定左右侧；
+      `popup_dbus.go` 订阅 PropertiesChanged，并每 500ms 轮询雷达/车门/档位/tips/ACC 灯兜底「只改值不发事件」的路径。
+      事件窗口 2.5s（按键/OSD）、1.5s（切卡）、3.2s（ACC 灯 6→4）；车门/雷达/N 档/菜单/来电是锁存。
+      **R 档纯倒车不隐藏、P 档不因开门/雷达隐藏**；总线 5s 无成功读数自动清锁存（fail-open）。
+      按侧只收起同侧歌词卡/导航卡，胎压/底部数据行/红绿灯不参与。
+    - **导航卡左右**：`config.json` 的 `navLeft` 决定两张卡整组镜像到左侧（x 106/409）或保持右侧（x 1311/1614）；
+      弹窗避让跟着实际侧别走。车机「显示内容 → 导航卡放左侧」可切。
+    - **歌词滚动**：`lyric_roll.go` 维护「上一行/当前行/下一行」三行窗口；前进一行时 220ms 上滑，
+      字号/颜色同步过渡；跳行/回退/换歌直接切换。当前行超宽时先停 600ms，再按 40px/s 跑马灯（行尾留 48px 循环）。
+      车机「歌词位置 → 歌词滚动」可关回旧版静态布局；底部歌词布局不受影响。
+    - **诊断**：`status.json` 新增 `popupL` / `popupR` / `popupMsL` / `popupMsR` / `popupWhy` / `navLeft` / `lyricScroll`。
+      `config.json` 的 `features.popupHide`、`features.lyricScroll`、顶层 `navLeft` 缺失时按默认（开/开/右）处理。
+
+
 ## 五、目录
 
 仓库顶层：
@@ -318,6 +338,9 @@ instrument/
   canvas.go fb.go  framebuffer 与绘制
   rgb565.go        RGB565 最近邻取码与 8×8 Bayer 抖动（见第四节第 7 条）
   link_srv.go      :9003 HTTP 长连接：ext 进内存、状态流回推（见第四节第 11 条）
+  popup.go         弹窗避让状态机（纯逻辑，可单测）
+  popup_dbus.go    PropertiesChanged 订阅 + 500ms 轮询兜底
+  lyric_roll.go    歌词三行滚动/换行动画/跑马灯纯计算
   link_logtap 相关：日志搬运在 tools/carprobe 的 LogTap.java（见第 12 条）
   ext.go           车机 ext → snapshot 的字段折算与时效（长连接与文件通道共用）
   bgmap.go         原厂底图色值表取样：歌词卡片底色按屏幕坐标从底图取色
@@ -338,6 +361,8 @@ instrument/
   主机测试只覆盖协议、内存交接、断流重连和状态门控；`status.json` 在长连接在线时是旧的（这是设计目标），
   离线诊断请读状态流（`curl -N 172.20.1.40:9003/v1/status`）。
 - **代理的保活只验证到"进程被 kill 后 20 秒内自愈"**；车机休眠/唤醒、adb 断开、CarService 重启后的长期保活还没有 24 小时数据。
+- **弹窗避让的属性名/值域来自 P7ClusterAssist v1.2.294 的 820A/仪表实测**；本车固件的字段是否完全一致仍以 `status.json` 的 `popupWhy` 为准。读不到时 fail-open，不会误隐藏。
+- 歌词跑马灯在超长行上会横向移动；仪表的 20fps 主循环下按 40px/s 走，暂不提供速度/停顿的热调参数。
 
 ### 仪表端部署约束（真机踩出来的，别绕）
 

@@ -386,6 +386,7 @@ func daemonMain() {
 
 	cfg, cfgAt, _ := loadConfig(cfgPath)
 	b := &box{cfg: cfg, cfgAt: cfgAt}
+	b.pop = newPopupDetector()
 	lg.Printf("配置: 全局=%v mask=%d 日夜=%s zoom=%.0fkmh/%.0fms", cfg.Enabled, cfg.mask(), cfg.DayNight, cfg.Zoom.Speed, cfg.Zoom.Ms)
 
 	// 长连接（HTTP，车机 → 仪表）：只承载运行态数据，和 bus/fb 初始化无关。
@@ -421,6 +422,7 @@ func daemonMain() {
 	go collectFast(c, b, stopc)
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
+	go watchPopup(c, b, stopc)
 	go pollChargeLoop(c, b, stopc)
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
@@ -448,6 +450,7 @@ func daemonMain() {
 				b.mu.Lock()
 				applySignal(&b.s, sig, b.cfg.BSDSrc == "bus")
 				b.mu.Unlock()
+				b.popupSignal(sig, time.Now())
 			case <-time.After(5 * time.Second):
 			}
 		}
@@ -864,6 +867,9 @@ func daemonMain() {
 			chgRaw := b.chargeRaw() // 必须在 b.mu 之外取（chargeRaw 自己会加锁）
 			b.mu.Lock()
 			b.s.frames = frames
+			if b.pop != nil {
+				b.s.pop = b.pop.gate(now)
+			}
 			writeStatus(b.s, cfg2, screenOn, chgDet, chgRaw)
 			b.mu.Unlock()
 		}
@@ -891,6 +897,9 @@ func daemonMain() {
 
 		b.mu.Lock()
 		s := b.s
+		if b.pop != nil {
+			s.pop = b.pop.gate(now)
+		}
 		ext := b.ext
 		b.mu.Unlock()
 

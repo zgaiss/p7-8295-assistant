@@ -27,6 +27,12 @@ public class Prefs {
     public boolean tlDemo = false;
     /** 歌词改到仪表底部中央（原行程行位置）：只显示两行、不显示歌名，且行程行让位 */
     public boolean lyricBottom = false;
+    /** 左上歌词三行滚动 + 当前行跑马灯；关掉恢复旧版静态布局 */
+    public boolean lyricScroll = true;
+    /** 导航两张卡放左侧（默认右侧）；弹窗避让跟着实际侧别走 */
+    public boolean navLeft = false;
+    /** 原厂弹窗避让：仪表按 ECluster DBus 的左/右弹窗事件隐藏同侧歌词/导航卡 */
+    public boolean popupHide = true;
     /** 歌词块背景卡片：颜色跟随车机中控播放条底色，昼夜自动切换 */
     public boolean lyricBg = false;
     /** 暂停播放时整块隐藏歌词（默认关：暂停后停在最后一句） */
@@ -94,6 +100,9 @@ public class Prefs {
         p.tl = sp.getBoolean("tl", true);
         p.tlDemo = sp.getBoolean("tlDemo", false);
         p.lyricBottom = sp.getBoolean("lyricBottom", false);
+        p.lyricScroll = sp.getBoolean("lyricScroll", true);
+        p.navLeft = sp.getBoolean("navLeft", false);
+        p.popupHide = sp.getBoolean("popupHide", true);
         p.lyricBg = sp.getBoolean("lyricBg", false);
         p.lyricHideOnPause = sp.getBoolean("lyricHideOnPause", false);
         p.lyricCenter = sp.getBoolean("lyricCenter", false);
@@ -142,6 +151,9 @@ public class Prefs {
         e.putBoolean("tl", tl);
         e.putBoolean("tlDemo", tlDemo);
         e.putBoolean("lyricBottom", lyricBottom);
+        e.putBoolean("lyricScroll", lyricScroll);
+        e.putBoolean("navLeft", navLeft);
+        e.putBoolean("popupHide", popupHide);
         e.putBoolean("lyricBg", lyricBg);
         e.putBoolean("lyricHideOnPause", lyricHideOnPause);
         e.putBoolean("lyricCenter", lyricCenter);
@@ -177,7 +189,7 @@ public class Prefs {
     public Prefs copy() {
         Prefs p = new Prefs();
         p.master = master; p.tpmsP = tpmsP; p.tpmsD = tpmsD; p.volt = volt; p.cabin = cabin;
-        p.bsd = bsd; p.nav = nav; p.lyric = lyric; p.lyricBottom = lyricBottom; p.lyricBg = lyricBg; p.lyricHideOnPause = lyricHideOnPause; p.lyricCenter = lyricCenter; p.lyricLock = lyricLock; p.chargePage = chargePage; p.chargeDebug = chargeDebug; p.chargeWarnPreview = chargeWarnPreview; p.chargeStatePreview = chargeStatePreview; p.tl = tl;
+        p.bsd = bsd; p.nav = nav; p.lyric = lyric; p.lyricBottom = lyricBottom; p.lyricScroll = lyricScroll; p.navLeft = navLeft; p.popupHide = popupHide; p.lyricBg = lyricBg; p.lyricHideOnPause = lyricHideOnPause; p.lyricCenter = lyricCenter; p.lyricLock = lyricLock; p.chargePage = chargePage; p.chargeDebug = chargeDebug; p.chargeWarnPreview = chargeWarnPreview; p.chargeStatePreview = chargeStatePreview; p.tl = tl;
         p.tlDemo = tlDemo;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
@@ -211,6 +223,9 @@ public class Prefs {
         if (chargeDebug) m |= 262144;
         if (chargeWarnPreview) m |= 524288;
         if (chargeStatePreview) m |= 1048576;
+        if (popupHide) m |= 2097152;
+        if (navLeft) m |= 4194304;
+        if (lyricScroll) m |= 8388608;
         return m;
     }
 
@@ -230,6 +245,8 @@ public class Prefs {
                 + "\"lyric\":" + lyric + ","
                 + "\"tl\":" + tl + ","
                 + "\"lyricBottom\":" + lyricBottom + ","
+                + "\"lyricScroll\":" + lyricScroll + ","
+                + "\"popupHide\":" + popupHide + ","
                 + "\"lyricBg\":" + lyricBg + ","
                 + "\"lyricHideOnPause\":" + lyricHideOnPause + ","
                 + "\"lyricCenter\":" + lyricCenter + ","
@@ -242,6 +259,7 @@ public class Prefs {
                 + "\"debug\":" + debug + "},"
                 + "\"zoom\":{\"speed\":" + fmt(zoomSpeed) + ",\"ms\":" + fmt(zoomMs) + "},"
                 + "\"dayNight\":\"" + dayNight + "\","
+                + "\"navLeft\":" + navLeft + ","
                 + "\"layout\":{\"dx\":" + dx + ",\"dy\":" + dy + ",\"scale\":" + fmt(scale) + "},"
                 + "\"lyricPos\":{\"dx\":" + lyricPosX + ",\"dy\":" + lyricPosY
                 + ",\"scale\":" + String.format(java.util.Locale.ROOT, "%.2f", lyricScale) + "},"
