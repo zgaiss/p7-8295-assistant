@@ -31,6 +31,7 @@ public final class Agent implements AutoCloseable {
     static final int MAX_CLIENTS = 8, MAX_LINE = 1024, MAX_HEADERS = 8192, MAX_HEADER_LINES = 32;
     static final int IDLE_MS = 5000, WRITE_MS = 3000, REQUEST_MS = 5000;
     private final Core core;
+    private final LogTap logs;
     private final ServerSocket listener;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Set<Peer> peers = Collections.synchronizedSet(new HashSet<Peer>());
@@ -50,6 +51,7 @@ public final class Agent implements AutoCloseable {
     }
     public Agent(Core core, int port) throws IOException {
         this.core = core;
+        this.logs = new LogTap(Paths.get(LogTap.TL_DIR));
         listener = new ServerSocket();
         try {
             listener.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), MAX_CLIENTS);
@@ -71,6 +73,7 @@ public final class Agent implements AutoCloseable {
     public int port() { return listener.getLocalPort(); }
     public void start() {
         core.start();
+        logs.start();
         acceptor = new Thread(new Runnable() { public void run() {
             while (!closed.get()) {
                 try {
@@ -200,10 +203,20 @@ public final class Agent implements AutoCloseable {
             write(response.toByteArray());
         }
     }
+    private String text(String body) {
+        Map<String, Object> result = new java.util.LinkedHashMap<String, Object>();
+        result.put("ok", true);
+        result.put("text", body);
+        return Json.encode(result);
+    }
+
     private String command(String line) {
         if ("ping".equals(line)) return "{\"ok\":true,\"service\":\"carprobe\",\"protocol\":1}";
         if ("quit".equals(line)) return "{\"ok\":true,\"bye\":true}";
         if ("snapshot".equals(line)) return Json.encode(core.snapshot(null));
+        // 日志搬运：tl=红绿灯日志文件尾部，nav=导航 logcat 尾部。App 侧不再起 adb shell。
+        if ("tl".equals(line)) return text(logs.tlText());
+        if ("nav".equals(line)) return text(logs.navText());
         if ("list".equals(line)) {
             Map<String, Object> result = Core.map(); result.put("props", Core.PROPERTIES);
             result.put("unsupported", new String[]{"raw", "log", "applog", "derived", "trip_a", "trip_b", "trip_ign", "trip_chrg"});
@@ -233,7 +246,7 @@ public final class Agent implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) return;
         try { listener.close(); } catch (IOException ignored) { }
         synchronized (peers) { for (Peer p : peers) p.close(); }
-        workers.shutdownNow(); watchdog.shutdownNow(); core.close();
+        workers.shutdownNow(); watchdog.shutdownNow(); core.close(); logs.close();
         try {
             if (acceptor != null) acceptor.join(500);
             workers.awaitTermination(500, TimeUnit.MILLISECONDS);

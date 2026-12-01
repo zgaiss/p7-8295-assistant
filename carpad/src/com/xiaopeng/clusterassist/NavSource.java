@@ -88,6 +88,13 @@ public final class NavSource {
         return true;
     }
 
+    /** 用一段日志文本解析（常驻代理路径，文本来自 carprobe 的 nav 命令） */
+    public static boolean pollText(String out) {
+        if (out == null) return false;
+        parseLines(out);
+        return true;
+    }
+
     private static void parseLines(String out) {
         String[] lines = out.split("\n");
         boolean changed = false;
@@ -159,24 +166,33 @@ public final class NavSource {
 
         if (stop) {
             stoppedAt = System.currentTimeMillis();
-            long ago = at;
-            clear();
-            Log.i(TAG, "导航结束（之前 at=" + ago + "）");
+            // 日志窗口里可能长期留着一行旧的 updateNaviStop（代理按 400 行环形缓冲，
+            // 没导航时不会滚掉），只有真的在导航（at>0）才值得清一次并记一条，
+            // 否则每秒一次就是刷屏。
+            if (at > 0) {
+                long ago = at;
+                clear();
+                Log.i(TAG, "导航结束（之前 at=" + ago + "）");
+            }
             return;
         }
         if (hasData) {
             long now = System.currentTimeMillis();
             if (now >= stoppedAt) {          // 停止之后又来了新数据 → 认为重新导航
+                // 1 秒一次轮询时值基本不变，只有真的变了才值得打一条（原来每轮都打）
+                boolean differ = (dDist >= 0 && dDist != distM)
+                        || (dTime >= 0 && dTime != timeS)
+                        || (!dArrive.isEmpty() && !dArrive.equals(arrive));
                 if (dDist >= 0) distM = dDist;
                 if (dTime >= 0) timeS = dTime;
                 if (!dArrive.isEmpty()) arrive = dArrive;
                 at = now;
                 changed = true;
+                if (differ) {
+                    Log.i(TAG, String.format(java.util.Locale.ROOT,
+                            "导航 dist=%.0fm time=%.0fs arrive=%s", distM, timeS, arrive));
+                }
             }
-        }
-        if (changed) {
-            Log.i(TAG, String.format(java.util.Locale.ROOT,
-                    "导航 dist=%.0fm time=%.0fs arrive=%s", distM, timeS, arrive));
         }
     }
 

@@ -420,8 +420,13 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       一关闭 adbd 会把子进程带走，实车踩过）、每 10 秒读一次快照；代理起不来就原样回落到一次性探针。
     - 代理用 `createFile` 写 pid 文件：上次被 kill/车机重启后残留的 `agent.pid` 会让它起不来，所以启动前先清。
     - 快照端口固定 17666，目录固定 `/data/local/tmp/p7-carprobe-app`（与开发侧 `deploy.py` 的目录分开）。
-    - 导航仍是**另一条链路**：它读导航 App 的 logcat，走 1 秒一次的快通道（`NavSource.pollFast`，400 行），
-      不经过这个代理；红绿灯读的是「红绿灯领航」App 的日志文件（`tail -c 32768`），仍是 500 毫秒一次。
+    - **导航和红绿灯也搬进代理**：代理另开两条 daemon 线程——
+      红绿灯盯 `/sdcard/Android/data/com.xiaopeng.light/cache/log/*.log` 最新那个文件、按偏移只读新增、保留最后 32KB；
+      导航起一个常驻 `logcat -v epoch -s NAV_XUINavigationInfoUpload NAV_BaseGuidePanel` 子进程、保留最后 400 行。
+      两者通过行协议 `tl` / `nav` 两个命令取文本，App 侧不再为它们起 adb shell。
+    - **节拍**：慢循环改成自适应——代理在线 **1 秒**一轮（快照 1~5ms），代理不在才回到 10 秒（要起 0.95s 的一次性探针）；
+      导航轮询 **500ms**、红绿灯 **250ms**（都是 1~3ms 的环回读）。内容没变时 `doPush` 内部去重，不会每秒都发。
+    - 剩下的 adb 直连只在代理不可用时作为回落路径存在。
 
 ---
 

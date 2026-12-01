@@ -29,9 +29,12 @@ public class PushService extends Service {
     public static volatile boolean running = false;
     public static volatile String lastInfo = "未开始";
 
-    /** 慢数据（电压/胎压/车内温度/导航）10 秒一轮即可：这些量本来按分钟级变化。
-     *  盲区走独立的常驻探针 + 变化即推，不受这个间隔影响。 */
+    /** 慢数据（电压/胎压/车内温度）的兜底节拍：常驻代理没起来时要起一次性探针（0.95 秒/次），
+     *  只能 10 秒一轮。盲区走独立的常驻探针 + 变化即推，不受这个间隔影响。 */
     private static final int INTERVAL_MS = 10000;
+    /** 常驻代理在线时的节拍：一次快照 1~5ms，1 秒一轮就能把电压/胎压/车内温度压到亚秒级。
+     *  内容没变时 doPush 内部本来就会去重，不会每秒都发。 */
+    private static final int INTERVAL_FAST_MS = 1000;
 
     private Handler handler;
     private Prefs prefs;
@@ -83,6 +86,7 @@ public class PushService extends Service {
      * 秒数由仪表端按 ext.json 的 mtime 本地走，车机不需要每秒写盘。
      */
     private volatile boolean tlBusy;
+    private long tlLogAt;
     private final Runnable tlTick = new Runnable() {
         @Override public void run() {
             int next = 2000;
@@ -94,7 +98,22 @@ public class PushService extends Service {
                     new Thread(new Runnable() {
                         @Override public void run() {
                             try {
-                                if (TlSource.poll(PushService.this)) doPush(true);
+                                long t0 = System.currentTimeMillis();
+                                // 常驻代理能读同一份日志文件：走环回（~2ms），失败再退回 adb
+                                String text = CarProbe.logText("tl");
+                                boolean viaAgent = text != null;
+                                boolean changed = viaAgent
+                                        ? TlSource.pollText(text)
+                                        : TlSource.poll(PushService.this);
+                                long ms = System.currentTimeMillis() - t0;
+                                long now = System.currentTimeMillis();
+                                if (now - tlLogAt >= 30000) {
+                                    tlLogAt = now;
+                                    Log.i("P7TL", "poll " + ms + "ms via="
+                                            + (viaAgent ? "agent" : "adb")
+                                            + " active=" + TlSource.active() + " changed=" + changed);
+                                }
+                                if (changed) doPush(true);
                             } catch (Throwable t) {
                                 Log.w("P7TL", "红绿灯轮询异常: " + t);
                             } finally {
@@ -104,7 +123,7 @@ public class PushService extends Service {
                     }).start();
                 }
                 if (prefs != null && prefs.tl) {
-                    next = TlSource.active() ? 500 : 2000;
+                    next = TlSource.active() ? 250 : 2000;
                 }
             } catch (Throwable t) {
                 Log.w("P7TL", "红绿灯 tick 异常: " + t);
@@ -131,10 +150,17 @@ public class PushService extends Service {
                     new Thread(new Runnable() {
                         @Override public void run() {
                             try {
-                                AdbClient adb = LocalAdb.ensure(PushService.this);
-                                if (adb == null) return;
                                 long t0 = System.currentTimeMillis();
-                                boolean any = NavSource.pollFast(adb);
+                                boolean any;
+                                // 常驻代理由一条常驻 logcat 喂数据；代理不在时退回自己起 logcat
+                                String text = CarProbe.logText("nav");
+                                if (text != null) {
+                                    any = NavSource.pollText(text);
+                                } else {
+                                    AdbClient adb = LocalAdb.ensure(PushService.this);
+                                    if (adb == null) return;
+                                    any = NavSource.pollFast(adb);
+                                }
                                 long ms = System.currentTimeMillis() - t0;
                                 if (any) {
                                     String core = Math.round(NavSource.distM) + "|"
@@ -162,7 +188,7 @@ public class PushService extends Service {
             } catch (Throwable t) {
                 Log.w("P7Nav", "导航 tick 异常: " + t);
             }
-            handler.postDelayed(this, 1000);
+            handler.postDelayed(this, 500);
         }
     };
 
@@ -412,7 +438,9 @@ public class PushService extends Service {
         tick = new Runnable() {
             @Override public void run() {
                 doPush();
-                handler.postDelayed(this, INTERVAL_MS);
+                // 代理在线时用 1 秒节拍（快照只要 1~5ms）；代理不在就回到 10 秒，
+                // 避免每秒起一个 0.95 秒的一次性探针。
+                handler.postDelayed(this, CarProbe.fresh() ? INTERVAL_FAST_MS : INTERVAL_MS);
             }
         };
         handler.post(tick);

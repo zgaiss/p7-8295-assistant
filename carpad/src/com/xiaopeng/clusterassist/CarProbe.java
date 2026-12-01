@@ -41,7 +41,8 @@ public final class CarProbe {
     private static final String PID = DIR + "/agent.pid";
     private static final String ASSET = "p7carprobe.jar";
     private static final int ASSET_MAX = 256 * 1024;
-    private static final int LINE_MAX = 64 * 1024;
+    /** 快照 ~4KB；tl 最多 32KB 文本（JSON 转义后接近翻倍），留足余量 */
+    private static final int LINE_MAX = 192 * 1024;
     /** 快照超过这个年龄就当不可用（代理 1 秒一采） */
     private static final long FRESH_MS = 5000;
     /** 拉起失败后的退避：别让每个慢循环都去连一次 adb */
@@ -84,6 +85,35 @@ public final class CarProbe {
 
     public static String describe() {
         return fresh() ? ("代理 " + (System.currentTimeMillis() - at) + "ms") : ("代理不可用: " + lastError);
+    }
+
+    /**
+     * 向代理要一段文本日志：{@code "tl"}（红绿灯日志文件尾部）或 {@code "nav"}（导航 logcat 尾部）。
+     *
+     * <p>返回 null 表示代理不可用（没起来/命令失败），调用方回落到原来的 adb 读取。</p>
+     */
+    public static String logText(String cmd) {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(HOST, PORT), 300);
+            s.setSoTimeout(2000);
+            OutputStream o = s.getOutputStream();
+            o.write((cmd + "\n").getBytes(UTF8));
+            o.flush();
+            String line = readLine(new BufferedInputStream(s.getInputStream()));
+            if (line == null) return null;
+            JSONObject obj = new JSONObject(line);
+            if (!obj.optBoolean("ok", false)) return null;
+            return obj.optString("text", null);
+        } catch (Throwable t) {
+            lastError = t.getClass().getSimpleName() + (t.getMessage() == null ? "" : ": " + t.getMessage());
+            return null;
+        } finally {
+            try {
+                s.close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /**

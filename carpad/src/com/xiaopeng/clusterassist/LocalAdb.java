@@ -415,13 +415,8 @@ public final class LocalAdb {
             sig.volt = CarProbe.volt();
             sig.cabin = CarProbe.cabin();
             System.arraycopy(CarProbe.tpms(), 0, sig.tpms, 0, 4);
-            if (wantNav) {
-                try {
-                    AdbClient adb = ensure(ctx);
-                    if (adb != null) NavSource.poll(adb);
-                } catch (Throwable ignored) {
-                }
-            }
+            // 导航不再在这里拉：常驻代理有常驻 logcat，PushService.navTick 走代理命令，
+            // 这样 1 秒一轮的慢循环不会再产生 adb 调用。
             lastState = "常驻代理";
             return sig;
         }
