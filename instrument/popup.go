@@ -298,6 +298,13 @@ func intOf(v any) (int, bool) {
 	case json.Number:
 		i, err := n.Int64()
 		return int(i), err == nil
+	case []byte:
+		s := strings.TrimSpace(string(n))
+		if s == "" {
+			return 0, false
+		}
+		i, _ := strconv.Atoi(s)
+		return i, true
 	case string:
 		s := strings.TrimSpace(n)
 		if s == "" {
@@ -316,6 +323,9 @@ func intOf(v any) (int, bool) {
 func textOf(v any) string {
 	if s, ok := v.(string); ok {
 		return s
+	}
+	if b, ok := v.([]byte); ok {
+		return string(b)
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
