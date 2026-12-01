@@ -98,6 +98,16 @@ type ExtCfg struct {
 	TTLMs int `json:"ttlMs"` // ext.json 超过这个时间视为过期
 }
 
+// LinkCfg 车机 ↔ 仪表 运行态长连接（HTTP，见 link_srv.go）。
+//
+// Enable 用指针区分「没下发」和「明确关闭」：旧 APK 写的 config.json 没有这一段，
+// 缺失必须按**开**处理——否则升级仪表端后车机连不上 9003，只能一直退回 FTP，
+// 而用户不点一次设置就永远不会重新下发 config.json。显式 false 才真的关。
+type LinkCfg struct {
+	Enable *bool `json:"enable"`
+	Port   int   `json:"port"` // 监听端口，默认 9003（9000 留给车机端中继，9002 打灯影像）
+}
+
 type Config struct {
 	Version   int         `json:"version"`
 	Enabled   bool        `json:"enabled"` // 全局开关
@@ -108,7 +118,13 @@ type Config struct {
 	Layout    LayoutCfg   `json:"layout"`
 	LyricPos  LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
 	Ext       ExtCfg      `json:"ext"`
+	Link      LinkCfg     `json:"link"`      // 运行态长连接（车机 → 仪表）
 	ShowClock bool        `json:"showClock"` // 预留：左下角时钟
+}
+
+// LinkEnabled 长连接是否启用：字段缺失（旧 config.json）视为启用。
+func (c Config) LinkEnabled() bool {
+	return c.Link.Enable == nil || *c.Link.Enable
 }
 
 func defaultConfig() Config {
@@ -136,6 +152,7 @@ func defaultConfig() Config {
 		Layout:   LayoutCfg{DX: 0, DY: 0, Scale: 1},
 		LyricPos: LyricPosCfg{DX: 0, DY: 0},
 		Ext:      ExtCfg{TTLMs: 30000},
+		Link:     LinkCfg{Port: 9003},
 	}
 }
 
@@ -202,6 +219,10 @@ func (c *Config) normalize() {
 	}
 	if c.Ext.TTLMs <= 0 {
 		c.Ext.TTLMs = 30000
+	}
+	// 长连接端口：字段缺失/越界一律回到默认 9003（enable 缺失按开，见 LinkCfg）
+	if c.Link.Port <= 0 || c.Link.Port > 65535 {
+		c.Link.Port = 9003
 	}
 	// 旧配置没有 bsdSrc 字段时默认走车机数据（仪表 DBus 的 eind_lbsd 只是指示灯，实车不可靠）
 	if c.BSDSrc != "bus" {

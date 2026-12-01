@@ -1,0 +1,121 @@
+package main
+
+// 车机 ext 数据（电压/导航/日夜/歌词/盲区/高精度胎压/红绿灯）落到 snapshot 的折算。
+//
+// 数据有两个来源，字段语义必须完全一致：
+//   - 长连接（link_srv.go，HTTP POST /v1/ext）：常态通路，只走内存；
+//   - ext.json 文件（旧 APK、或长连接断开后的兜底）。
+//
+// 时效一律按「仪表本地观测到的时刻」算（收到时刻 / 文件 mtime），不用车机写的 ts：
+// 车机是中控本地时间、仪表走 UTC，两边差 8 小时，直接比会永远过期（历史坑）。
+//
+// 放在无平台约束的文件里，主机测试可以直接构造 box 断言这里的行为。
+
+import "time"
+
+// applyExt 把一份 ext 完整落到 snapshot（内部加锁，调用方不持锁）。
+func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.ext = ext
+	b.s.extAgeMs = age.Milliseconds()
+	// 盲区：默认只认车机 CarProperty 推来的 SCU_BSD_WARNING，
+	// ext 一到就立即更新，不必等 collectSlow 的 2 秒慢通道。
+	if cfg.BSDSrc == "bus" {
+		// 交给 collectSlow 用仪表 DBus
+	} else if len(ext.BSD) >= 2 {
+		b.s.bsdL, b.s.bsdR = ext.BSD[0] > 0, ext.BSD[1] > 0
+	} else {
+		b.s.bsdL, b.s.bsdR = false, false
+	}
+	if ext.Volt != nil {
+		b.s.volt, b.s.voltOK = *ext.Volt, true
+	} else {
+		b.s.voltOK = false
+	}
+	if ext.Nav != nil && ext.Nav.DistM >= 0 && ext.Nav.TimeS >= 0 {
+		b.s.nav = navInfo{distM: ext.Nav.DistM, timeS: ext.Nav.TimeS, arrive: ext.Nav.Arrive}
+		b.s.navOK = true
+		b.s.navAgeMs = age.Milliseconds()
+	} else {
+		b.s.navOK = false
+	}
+	// 歌词
+	if ext.Lyric != nil && (ext.Lyric.Cur != "" || ext.Lyric.Next != "") {
+		b.s.lyric = lyricInfo{
+			cur: ext.Lyric.Cur, next: ext.Lyric.Next,
+			title: ext.Lyric.Title, artist: ext.Lyric.Artist,
+			pos: ext.Lyric.Pos,
+			// 车机未上报 play（旧 APK）时保持显示，明确 play:0 才隐藏
+			playing: ext.Lyric.Play == nil || *ext.Lyric.Play != 0,
+		}
+		b.s.lyricOK = true
+	} else {
+		b.s.lyricOK = false
+	}
+	// 车机推来的高精度胎压，覆盖总线上的 0.1 bar 粗值（见 collectSlow）
+	if len(ext.TPMS) == 4 {
+		ok := true
+		for i, v := range ext.TPMS {
+			if v < 0.5 || v > 5.0 {
+				ok = false
+				break
+			}
+			b.tpExt[i] = v
+		}
+		if ok {
+			b.tpExtAt = time.Now()
+		} else {
+			b.tpExtAt = time.Time{}
+		}
+	} else {
+		// 车机没在推高精度胎压（用户选了仪表总线）→ 立刻回落到总线值，
+		// 不要等 120 秒窗口自然过期，否则状态里会一直显示 "car"
+		b.tpExtAt = time.Time{}
+	}
+}
+
+// expireExt 车机 ext 超时：只保留日夜（applyExt 已经落到 b.ext），
+// 其余车机来源字段清除，仪表本地总线数据不受影响。
+func (b *box) expireExt(cfg Config) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
+	if cfg.BSDSrc != "bus" { // 车机不再推 ext 时清掉盲区，避免圆弧一直亮着
+		b.s.bsdL, b.s.bsdR = false, false
+	}
+}
+
+// applyExtAge 每轮重算时效与红绿灯倒计时（ext 内容没变也要走）。
+//
+// 红绿灯必须每轮重算：车机只在相位变化时推包，盘上的秒数要一直往下走。
+// 这里用本地时钟差值把剩余时间扣掉，所以不依赖车机每秒推包。
+func (b *box) applyExtAge(cfg Config, ext ExtData, age time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.s.extAgeMs = age.Milliseconds()
+	b.s.tlDemo = ext.TL != nil && ext.TL.Demo
+	if cfg.Features.TL {
+		if t, ok := tlFromExt(ext.TL, age); ok {
+			b.s.tl, b.s.tlOK = t, true
+		} else {
+			b.s.tlOK = false
+		}
+	} else {
+		b.s.tlOK = false
+	}
+}
+
+// extData 取回最近一次落库的 ext（给"文件没变"时的红绿灯重算用）。
+func (b *box) extData() ExtData {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.ext
+}
+
+// setExtAgeMs 只更新状态里的 ext 年龄（-1 表示根本没有数据源）。
+func (b *box) setExtAgeMs(ms int64) {
+	b.mu.Lock()
+	b.s.extAgeMs = ms
+	b.mu.Unlock()
+}

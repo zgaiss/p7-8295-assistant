@@ -34,7 +34,7 @@ public final class LocalAdb {
     private static int portCache;
 
     /** adbd 的 TCP 端口从 getprop 读，读不到退回 5050 */
-    private static int port() {
+    static int port() {
         if (portCache > 0) return portCache;
         int p = PORT;
         try {
@@ -115,7 +115,7 @@ public final class LocalAdb {
      *   2. 本地生成 —— 没有存档时生成一把新的并立即存档（同步落盘）。
      *      kpCache 进程内只取一次；「重新授权」按钮会清掉缓存和存档，强制换新钥匙。
      */
-    private static synchronized KeyPair keyPair(Context c) {
+    static synchronized KeyPair keyPair(Context c) {
         if (kpCache != null) return kpCache;
         SharedPreferences sp = c.getSharedPreferences(SP, Context.MODE_PRIVATE);
         // 1) 存档里的钥匙（校验配对）
@@ -233,7 +233,7 @@ public final class LocalAdb {
     }
 
     /** 确保连接可用；失败返回 null 并写入 lastState */
-    private static synchronized AdbClient ensure(Context c) {
+    static synchronized AdbClient ensure(Context c) {
         if (client != null && client.isConnected()) return client;
         // 上一次授权没通过（用户没点允许 / 点了取消）：退避期内直接返回，
         // 既不重复阻塞 20 秒，也不会把授权框一次次叠出来。
@@ -407,6 +407,19 @@ public final class LocalAdb {
      * 两者都依赖同一条本地 adb 通道，合在一起可以少一次握手和少一次线程调度。
      */
     public static Signals read(Context ctx, boolean wantVolt, boolean wantNav) {
+        // 常驻代理优先：一次环回快照（~10ms）就够，不用再起一个 1 秒的 app_process。
+        // 代理不可用时原样回落到一次性探针，行为与改动前一致。
+        if (wantVolt && CarProbe.poll(ctx)) {
+            Signals sig = new Signals();
+            sig.ok = true;
+            sig.volt = CarProbe.volt();
+            sig.cabin = CarProbe.cabin();
+            System.arraycopy(CarProbe.tpms(), 0, sig.tpms, 0, 4);
+            // 导航不再在这里拉：常驻代理有常驻 logcat，PushService.navTick 走代理命令，
+            // 这样 1 秒一轮的慢循环不会再产生 adb 调用。
+            lastState = "常驻代理";
+            return sig;
+        }
         Signals sig = new Signals();
         long now = System.currentTimeMillis();
         // 首次授权最长要等 65 秒，这段时间内不再发起新的探测（否则线程会堆起来）

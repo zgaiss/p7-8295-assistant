@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.19.6）
+# P7 仪表助手 · 源码（v2.21.0）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.19.6 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 150）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.21.0 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 151）。
 
 ---
 
@@ -8,10 +8,12 @@
 
 | 目录 | 语言 | 跑在哪 | 作用 |
 |---|---|---|---|
-| `carpad/` | Java（无 Gradle，aapt2 + javac + d8 直接打） | 车机 Android | 读车况/媒体信息，通过 FTP 把配置和歌词推给仪表；充电资源部署 |
-| `instrument/` | Go（交叉编译到 linux/arm） | 仪表 i.MX6（Linux 3.0.35） | 直接写 fb1 前景层，画胎压/歌词/盲区/导航/红绿灯/充电页文字 |
+| `carpad/` | Java（无 Gradle，aapt2 + javac + d8 直接打） | 车机 Android | 读车况/媒体信息，通过 HTTP 长连接把电压/歌词/盲区/红绿灯等运行态数据推给仪表内存（部署升级仍走 FTP）；充电资源部署；托管 shell UID 的常驻数据代理（carprobe） |
+| `instrument/` | Go（交叉编译到 linux/arm） | 仪表 i.MX6（Linux 3.0.35） | 直接写 fb1 前景层，画胎压/歌词/盲区/导航/红绿灯/充电页文字；提供 :9003 长连接（ext 只进内存、状态经同一条流回推） |
 
-两边通过 **仪表侧 FTP（172.20.1.40:2221，root/空密码，chroot 在 /data）** 和 **30510 管理通道**交换数据。
+两边通过 **车机发起的 HTTP 长连接（172.20.1.40:9003）**、**仪表侧 FTP（172.20.1.40:2221，root/空密码，chroot 在 /data）** 和 **30510 管理通道**交换数据。
+
+运行态数据（电压/导航/日夜/歌词/盲区/红绿灯和仪表状态）优先走长连接，只走内存、不落盘；FTP 只剩部署、升级、诊断，以及长连接不可用时的兜底。见第四节第 11、12 条。
 
 ---
 
@@ -84,6 +86,7 @@ python3 tools/build_version.py prepare --out /tmp/p7-instrument-build
 
 ### 版本构建回归
 从仓库根目录执行 `python3 -m unittest discover -s tools/tests -v`。
+长连接客户端（`IcLink`）的主机回归：`sh tests/run-link-tests.sh`（真 HTTP fake，覆盖收发/断流重连/停止后不复用旧状态）。
 测试使用fake Go/AAPT2验证构建协议与旧asset拒绝，不等于真实Android/ARM构建。
 直接执行原始 `go build` 会报告 `dev-unversioned`，不是发布版本；
 不要手动复制这种二进制或旧tracked assets进行发版。版本匹配仍由现有
@@ -228,6 +231,41 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
 
 ---
 
+11. **运行态数据走 HTTP 长连接，不再定时写 eMMC**（#48）。
+
+    原来的通路是「车机定时写文件、仪表轮询 mtime」：`ext.json` 每推一次就在 eMMC 上写 `.new` 再 `rename`（歌词换行 ≤400ms、盲区变化即刻），
+    `status.json` 更是固定 2 秒一次、一天约 4.3 万次写。这两类数据只有几 KB、只对"当前这一刻"有意义，不需要持久化语义。
+
+    现在仪表起一个 HTTP 服务（默认 `:9003`），车机主动连上来：
+
+    | 端点 | 方向 | 语义 |
+    |---|---|---|
+    | `POST /v1/ext` | 车机 → 仪表 | 完整 ext 快照（字段与 `ext.json` 相同），只进内存；超 64KB 回 413、坏 JSON 回 400 |
+    | `GET /v1/status` | 车机 → 仪表 | NDJSON 流，一行一帧、2 秒一帧；连接存活即"车机在位"（允许多条并存） |
+
+    - **ext 的时效仍是 `ext.ttlMs`**，只是起点从"文件 mtime"换成"仪表收到时刻"；超过 TTL 只保留日夜。
+    - **长连接数据不新鲜时自动回落 `ext.json`**：车机 POST 失败会退回 FTP，仪表不能抱着内存里的旧数据不放。
+    - **状态在线时 `status.json` 停止写盘**，状态流断开后下一拍恢复写；`Deploy.statusRaw()` 在长连接新鲜（8 秒内）时直接取内存帧。
+    - **兼容**：新 APK + 旧仪表 → 连不上退回 FTP；旧 APK + 新仪表 → 没有客户端，读写文件的行为与改动前一致。
+      `config.json` 的 `link.enable` 缺段按"开"处理，否则用户不点一次设置就永远连不上。
+    - **端口**：9003 是这条长连接，30510 是管理通道；监听无鉴权，与 FTP（root/空密码）同一信任域，只能改显示数据。
+
+12. **车机侧数据统一走一个常驻代理（carprobe）**（#54 / #55，代理本体见 `tools/carprobe`）。
+
+    电压/车内温度/高精度胎压原来走一次性 `p7volt.Probe`：每个样本 fork 一个 ART 运行时，**实测 0.95 秒墙钟、0.14 秒 CPU**，只能 10 秒取一次。
+    现在 App 在车机上以 shell UID 拉起一个常驻采集代理（CarProperty 直读、1 Hz、只监听 `127.0.0.1:17666`）：
+    实测 29 项属性 **0.2% 单核**、环回快照 **1~5 ms**、值实时。导航和红绿灯也搬了进去——
+    代理另开两条 daemon 线程，红绿灯盯「红绿灯领航」的日志文件（按偏移只读新增、留 32KB），
+    导航跑一个常驻 `logcat` 子进程（留 400 行），分别用行协议 `tl` / `nav` 取文本。
+
+    - **节拍**：慢循环自适应——代理在线 **1 秒**一轮，代理不在才回到 10 秒（要起 0.95s 的一次性探针）；
+      导航 **500ms**、红绿灯 **250ms**。内容没变时 `doPush` 内部去重，不会每秒都发。
+    - **回落**：代理不可用（未授权、被 kill、jar 缺失）时，电压/温度/胎压回落到一次性探针，导航/红绿灯回落到原来的 adb 读取。
+    - **生命周期**：代理挂在一 App 的一条**长命 shell 流**上（一次性 shell 一关闭 adbd 会把子进程带走）；
+      代理用 `createFile` 写 pid，启动前必须清残留 `agent.pid`。目录 `/data/local/tmp/p7-carprobe-app`。
+    - **盲区仍走 p7bsd 常驻探针**（100ms、SystemProperties），没有并入这个代理：CarProperty 的 BSD 更新率还没验证，搬过去可能更慢。
+
+
 ## 五、目录
 
 仓库顶层：
@@ -238,7 +276,8 @@ AGENTS.md          协作规则（Issue / PR / README 同步 / 自查，改动�
 build-all.sh       一键构建（自动适配 macOS / Windows）：测试 → 暂存目录交叉编译 → 打 APK
 carpad/            车机 Android App
 instrument/        仪表端 Go 守护进程
-tools/             addzip.py、gen_bgmap.py、仪表诊断脚本（icrpc/icrpc_put/probe_card）与 testkey/
+tests/             长连接主机回归（IcLink 收发/重连）
+tools/             addzip.py、gen_bgmap.py、仪表诊断脚本（icrpc/icrpc_put/probe_card）、carprobe/ 与 testkey/
 player/            仪表本地播放器的 Go 版（p7vplay，读 P7LZ 帧包）
 .gitattributes     换行符约定：shell/python 强制 LF（CRLF 会让 shebang 变成 `#!/bin/sh\r`）
 .gitignore         忽略 dist/、carpad/build/、字体、工具链
@@ -250,12 +289,15 @@ player/            仪表本地播放器的 Go 版（p7vplay，读 P7LZ 帧包�
 carpad/
   src/com/xiaopeng/clusterassist/
     MainActivity.java      设置界面（含「充电模式 · 测试版」）
-    PushService.java       常驻推送：ext.json/配置/充电资源/投帧兜底
-    Deploy.java            FTP 部署与状态读取
+    PushService.java       常驻推送：ext（长连接优先）/配置/充电资源；各条轮询节拍
+    IcLink.java            车机→仪表 HTTP 长连接（ext POST + 状态流，无 Android 依赖）
+    CarProbe.java          常驻车辆数据代理的客户端与生命周期（电压/温度/胎压 + tl/nav 日志）
+    Deploy.java            FTP 部署与状态读取（状态优先取长连接）
     ChargeAnim.java        逐帧投屏（仪表缺播放器时的回落通道）
     Ftp.java IcRpc.java IcRelay.java    传输层
   assets/
     p7assist               仪表端二进制（构建后替换）
+    p7carprobe.jar         常驻数据代理（源码在 tools/carprobe，构建脚本同目录）
     p7videoplay            视频播放器（第三方，见第七节）
     charge.pack            充电动画帧包（P7VP）
     chargeanm/*.jpg        逐帧投屏兜底帧
@@ -275,6 +317,9 @@ instrument/
   chargewarn.go    充电警示文案表
   canvas.go fb.go  framebuffer 与绘制
   rgb565.go        RGB565 最近邻取码与 8×8 Bayer 抖动（见第四节第 7 条）
+  link_srv.go      :9003 HTTP 长连接：ext 进内存、状态流回推（见第四节第 11 条）
+  link_logtap 相关：日志搬运在 tools/carprobe 的 LogTap.java（见第 12 条）
+  ext.go           车机 ext → snapshot 的字段折算与时效（长连接与文件通道共用）
   bgmap.go         原厂底图色值表取样：歌词卡片底色按屏幕坐标从底图取色
   bgmap_data.go    色值表数据，由 tools/gen_bgmap.py 生成，勿手改
   ...
@@ -289,6 +334,10 @@ instrument/
 - `get_host_icm_charging_duration` 返回 `[-1,0,0]`，充电时长不可用。
 - 电池温度/充电口温度在部分桩上返回 0 且 `cellOK/portOK=false`。
 - 仪表固件升级后属性名/枚举可能变化，需重新标定（App 内「充电数据自检 → 查看充电原始数据」可以导出原始值）。
+- **长连接（:9003）与代理（:17666）的兼容边界还没在实车上长跑**。
+  主机测试只覆盖协议、内存交接、断流重连和状态门控；`status.json` 在长连接在线时是旧的（这是设计目标），
+  离线诊断请读状态流（`curl -N 172.20.1.40:9003/v1/status`）。
+- **代理的保活只验证到"进程被 kill 后 20 秒内自愈"**；车机休眠/唤醒、adb 断开、CarService 重启后的长期保活还没有 24 小时数据。
 
 ### 仪表端部署约束（真机踩出来的，别绕）
 

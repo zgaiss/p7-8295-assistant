@@ -17,7 +17,6 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"strings"
-	"sync"
 	"syscall"
 
 	"github.com/godbus/dbus/v5"
@@ -29,45 +28,6 @@ const (
 	slowMS  = 2000 // 胎压/温度/行程/盲区（稳态；开机 90s 内未读全时自动提速到 600ms）
 	frameMS = 50   // UI 渲染节拍 20fps
 )
-
-// box 是采集线程与渲染线程之间的共享状态
-type box struct {
-	mu      sync.Mutex
-	s       snapshot
-	extAt   time.Time
-	cfgAt   time.Time
-	cfg     Config
-	ext     ExtData
-	night   bool
-	logLine string
-
-	// 数据偶发读不到时的计数（轮转页/瞬时空值），用于"保持上一次值"而不是让界面闪没
-	tripFail  int
-	cabinFail int
-
-	// 车机推来的高精度四轮胎压（bar，FL FR RL RR）与收到时刻。
-	// 总线上只有 0.1 bar 分辨率，这里优先用车机 CarProperty 的 kPa 值。
-	tpExt   [4]float64
-	tpExtAt time.Time
-
-	// 原厂画面亮度采样（判昼夜）：仪表优先，采样不可靠才回落车机/时间
-	lumAt    time.Time
-	lumNight bool
-	lumValid bool
-	lumCount int
-
-	// 充电让出：仪表 DBus 的原始读数 + 去抖后的判定结果（状态机在 charge.go）
-	chgS chargeState
-
-	// 控制视频模式进出的充电判定：非对称去抖（进快出慢），跨轮持久。
-	// chg.on 偶发读到 false 不应立刻退出视频模式——那会触发近 6 秒阻塞 + 黑闪。
-	chgOnDeb chgOnDebounce
-
-	// 连续多少轮「电流和 MCU 状态同时读不到」。短时间读不到时保持上次结论
-	// （防 DBus 偶发超时打断视频），但超过上限必须保守判定为未充电——
-	// 否则一次误判会让 chg.on 永久卡在 true，视频模式再也退不出来。
-	chgBlind int
-}
 
 // pollScreenNight 每 500ms 采样一次原厂画面亮度，带滞回 + 去抖。
 // 原厂白天浅底（中位亮度 ≈220）、夜间深底（≈20）；中间区不切换，
@@ -334,114 +294,56 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 	}
 }
 
-// watchExt 每秒检查 ext.json（车机写入的电压/导航/日夜）
+// watchExt 刷新车机 ext 数据源：长连接（内存）优先，ext.json 文件兜底。
+//
+// 两个来源的字段折算与时序规则完全一致（ext.go）：
+//   - 长连接数据按"收到时刻"算年龄，超过 ext.ttlMs 就当作过期，只保留日夜；
+//   - 长连接数据一旦不再新鲜（车机掉线，或 POST 失败改走 FTP 兜底），立刻回落到
+//     ext.json，避免内存里那份旧数据把画面冻在原地；
+//   - 从长连接切回文件时强制重读一次，否则同名 mtime 会让它认为"文件没变"。
 func watchExt(b *box, stop <-chan struct{}) {
 	var lastMod time.Time
 	var lastSize int64
+	var lastSeq uint64
+	var fromLink bool
+	ttl := func(cfg Config) time.Duration { return time.Duration(cfg.Ext.TTLMs) * time.Millisecond }
 	for {
 		cfg := b.config()
-		st, err := os.Stat(extPath)
-		if err == nil && (st.ModTime() != lastMod || st.Size() != lastSize) {
-			lastMod, lastSize = st.ModTime(), st.Size()
-			ext, age := loadExt(extPath, time.Duration(cfg.Ext.TTLMs)*time.Millisecond)
-			b.mu.Lock()
-			b.ext = ext
-			b.s.extAgeMs = age.Milliseconds()
-			// 盲区：默认只认车机 CarProperty 推来的 SCU_BSD_WARNING，
-			// ext.json 一变就立即更新，不必等 collectSlow 的 2 秒慢通道。
-			if cfg.BSDSrc == "bus" {
-				// 交给 collectSlow 用仪表 DBus
-			} else if len(ext.BSD) >= 2 {
-				b.s.bsdL, b.s.bsdR = ext.BSD[0] > 0, ext.BSD[1] > 0
-			} else {
-				b.s.bsdL, b.s.bsdR = false, false
+		ext, at, seq, live := linkExtSource()
+		age := time.Since(at)
+		if live && age <= ttl(cfg) {
+			fromLink = true
+			e := ext
+			if seq != lastSeq { // 新的一帧：整车机字段落到 snapshot
+				lastSeq = seq
+				b.applyExt(cfg, e, age)
 			}
-			if ext.Volt != nil {
-				b.s.volt, b.s.voltOK = *ext.Volt, true
-			} else {
-				b.s.voltOK = false
-			}
-			if ext.Nav != nil && ext.Nav.DistM >= 0 && ext.Nav.TimeS >= 0 {
-				b.s.nav = navInfo{distM: ext.Nav.DistM, timeS: ext.Nav.TimeS, arrive: ext.Nav.Arrive}
-				b.s.navOK = true
-				b.s.navAgeMs = age.Milliseconds()
-			} else {
-				b.s.navOK = false
-			}
-			// 歌词
-			if ext.Lyric != nil && (ext.Lyric.Cur != "" || ext.Lyric.Next != "") {
-				b.s.lyric = lyricInfo{
-					cur: ext.Lyric.Cur, next: ext.Lyric.Next,
-					title: ext.Lyric.Title, artist: ext.Lyric.Artist,
-					pos: ext.Lyric.Pos,
-					// 车机未上报 play（旧 APK）时保持显示，明确 play:0 才隐藏
-					playing: ext.Lyric.Play == nil || *ext.Lyric.Play != 0,
-				}
-				b.s.lyricOK = true
-			} else {
-				b.s.lyricOK = false
-			}
-			// 车机推来的高精度胎压，覆盖总线上的 0.1 bar 粗值（见 collectSlow）
-			if len(ext.TPMS) == 4 {
-				ok := true
-				for i, v := range ext.TPMS {
-					if v < 0.5 || v > 5.0 {
-						ok = false
-						break
-					}
-					b.tpExt[i] = v
-				}
-				if ok {
-					b.tpExtAt = time.Now()
-				} else {
-					b.tpExtAt = time.Time{}
-				}
-			} else {
-				// 车机没在推高精度胎压（用户选了仪表总线）→ 立刻回落到总线值，
-				// 不要等 120 秒窗口自然过期，否则状态里会一直显示 "car"
-				b.tpExtAt = time.Time{}
-			}
-			b.mu.Unlock()
-		} else if err == nil {
-			b.mu.Lock()
-			b.s.extAgeMs = time.Since(st.ModTime()).Milliseconds()
-			if time.Duration(b.s.extAgeMs)*time.Millisecond > time.Duration(cfg.Ext.TTLMs)*time.Millisecond {
-				b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
-				if cfg.BSDSrc != "bus" { // 车机不再推 ext 时清掉盲区，避免圆弧一直亮着
-					b.s.bsdL, b.s.bsdR = false, false
-				}
-			}
-			b.mu.Unlock()
+			b.applyExtAge(cfg, e, age)
 		} else {
-			b.mu.Lock()
-			b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
-			b.s.extAgeMs = -1
-			if cfg.BSDSrc != "bus" {
-				b.s.bsdL, b.s.bsdR = false, false
+			if fromLink {
+				// 长连接不新鲜了：回到文件通道，并强制重读
+				fromLink = false
+				lastSeq = 0
+				lastMod, lastSize = time.Time{}, 0
 			}
-			b.mu.Unlock()
-		}
-		// 红绿灯必须每轮重算：ext.json 可能几十秒才更新一次（车机只在相位
-		// 变化时推），但盘上的秒数要一直往下走。这里用 mtime 当观测时刻，
-		// 用本地时钟差值把剩余时间扣掉，所以不依赖车机每秒推包。
-		if err == nil {
-			b.mu.Lock()
-			age := time.Since(st.ModTime())
-			b.s.tlDemo = b.ext.TL != nil && b.ext.TL.Demo
-			if cfg.Features.TL {
-				if t, ok := tlFromExt(b.ext.TL, age); ok {
-					b.s.tl, b.s.tlOK = t, true
-				} else {
-					b.s.tlOK = false
+			st, err := os.Stat(extPath)
+			if err == nil && (st.ModTime() != lastMod || st.Size() != lastSize) {
+				lastMod, lastSize = st.ModTime(), st.Size()
+				ext, fage := loadExt(extPath, ttl(cfg))
+				b.applyExt(cfg, ext, fage)
+				b.applyExtAge(cfg, ext, fage)
+			} else if err == nil {
+				fage := time.Since(st.ModTime())
+				b.setExtAgeMs(fage.Milliseconds())
+				if fage > ttl(cfg) {
+					b.expireExt(cfg)
 				}
+				b.applyExtAge(cfg, b.extData(), fage)
 			} else {
-				b.s.tlOK = false
+				b.expireExt(cfg)
+				b.setExtAgeMs(-1)
+				b.applyExtAge(cfg, ExtData{}, 0)
 			}
-			b.mu.Unlock()
-		} else {
-			b.mu.Lock()
-			b.s.tlOK = false
-			b.mu.Unlock()
 		}
 		select {
 		case <-stop:
@@ -485,6 +387,22 @@ func daemonMain() {
 	cfg, cfgAt, _ := loadConfig(cfgPath)
 	b := &box{cfg: cfg, cfgAt: cfgAt}
 	lg.Printf("配置: 全局=%v mask=%d 日夜=%s zoom=%.0fkmh/%.0fms", cfg.Enabled, cfg.mask(), cfg.DayNight, cfg.Zoom.Speed, cfg.Zoom.Ms)
+
+	// 长连接（HTTP，车机 → 仪表）：只承载运行态数据，和 bus/fb 初始化无关。
+	// 必须早点起来——热升级时车机会立刻重连，晚起一会就等于白等一个重试周期。
+	// 端口被占/监听失败只打日志：车机会自动退回 FTP，其余功能不受影响。
+	if cfg.LinkEnabled() {
+		if ls := newLinkSrv(cfg.Link.Port, func(f string, a ...any) { lg.Printf(f, a...) }); ls != nil {
+			if err := ls.start(); err != nil {
+				lg.Printf("长连接: 监听 :%d 失败 %v（车机退回 FTP）", cfg.Link.Port, err)
+			} else {
+				link = ls
+				lg.Printf("长连接: 监听 %s（HTTP，车机推 ext / 收状态）", ls.addr())
+			}
+		}
+	} else {
+		lg.Printf("长连接: 配置 link.enable=false，车机走 FTP")
+	}
 
 	// 1) 先连 bus 并起采集：切 fb1 要几秒，这段时间足够把胎压拿到手
 	conn, err := waitBus(lg, 5*time.Minute)
@@ -940,7 +858,7 @@ func daemonMain() {
 			applyOn(cfg2.Enabled && !hold, screenWhy(cfg2.Enabled, hold))
 		}
 
-		// 状态文件 2s 一次
+		// 状态 2s 一次：有车机长连接就只推内存，没有才落盘 status.json
 		if now.Sub(lastStatus) > 2*time.Second {
 			lastStatus = now
 			chgRaw := b.chargeRaw() // 必须在 b.mu 之外取（chargeRaw 自己会加锁）
@@ -1094,6 +1012,16 @@ func isELF(path string) bool {
 	return h[0] == 0x7f && h[1] == 'E' && h[2] == 'L' && h[3] == 'F'
 }
 
+// writeStatus 组装一帧状态：有车机长连接就只走内存，没有才落盘 status.json。
+//
+// 为什么这样分：status.json 原来固定每 2 秒写一次，一天约 4.3 万次 tmp 写入 +
+// rename，是 eMMC 上最大的一笔定时写入；而它唯一的读者就是车机 App。
+// 长连接在线的那些时间点，文件根本没人读，没必要写。断开后下一拍（≤2 秒）
+// 就会恢复写盘，FTP 兜底（旧 APK、诊断脚本）看到的仍是新鲜文件。
 func writeStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw string) {
-	_ = saveJSON(statusPath, buildStatus(s, cfg, screenOn, charging, chgRaw))
+	doc := buildStatus(s, cfg, screenOn, charging, chgRaw)
+	if link != nil && link.publishStatus(doc) {
+		return
+	}
+	_ = saveJSON(statusPath, doc)
 }
