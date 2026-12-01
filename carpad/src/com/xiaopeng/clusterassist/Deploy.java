@@ -671,27 +671,32 @@ public class Deploy {
             long end = System.currentTimeMillis() + CLEANUP_WAIT_MS;
             int turn = 0;
             while (System.currentTimeMillis() < end) {
-                long sz = -1;
+                // 主路径用 30510 直接 cat：这台仪表的 FTP 对 SIZE 支持不可靠，
+                // 而且控制连接一旦半死，get/SIZE 都会卡到超时，读回执不能用它当主路。
+                String s = null;
                 try {
-                    sz = ftp().size(resultPath);
+                    s = IcRpc.execVia(prefs.host, IcRpc.IC_RPC_PORT,
+                            "cat " + resultPath + " 2>/dev/null");
                 } catch (Throwable ignored) { }
-                if (sz > 0) {
+                if (s != null && (s.contains("CLEANUP_OK") || s.contains("CLEANUP_PARTIAL"))) {
+                    res = s;
+                    break;
+                }
+                // 每 5 轮兜底试一次 FTP，避免 30510 恰好不通时彻底读不到
+                if (turn % 5 == 4) {
                     try {
                         byte[] b = ftp().get(resultPath);
-                        String s = b == null ? "" : new String(b, "UTF-8");
-                        if (s.contains("CLEANUP_OK") || s.contains("CLEANUP_PARTIAL")) {
-                            res = s;
+                        String fs = b == null ? "" : new String(b, "UTF-8");
+                        if (fs.contains("CLEANUP_OK") || fs.contains("CLEANUP_PARTIAL")) {
+                            res = fs;
                             break;
                         }
                     } catch (Throwable t) {
                         reset();
                     }
-                } else if (turn % 8 == 7) {
-                    // size() 回 -1 分不清「文件还没写」和「连接半死」，隔几轮换一条连接
-                    reset();
                 }
                 turn++;
-                try { Thread.sleep(600); } catch (Throwable ignored) { }
+                try { Thread.sleep(700); } catch (Throwable ignored) { }
             }
             if (res == null) {
                 // 结果文件没取到不代表没清干净：直接问仪表现在是什么状态
