@@ -55,6 +55,8 @@ public class Deploy {
     public boolean lastChmodOK = false;
     /** 上次 finalizeInstall 的逐步诊断，失败时显示在弹窗里，便于远程排查 */
     public String lastDiag = "";
+    /** 上次彻底清理里，车机侧（tmp/Download）是否也清干净了；UI 用它决定文案 */
+    public boolean lastHostCleanOk = false;
 
     public Deploy(Context ctx, Prefs prefs) {
         this.ctx = ctx;
@@ -607,6 +609,7 @@ public class Deploy {
     public boolean fullCleanup(StringBuilder diag) {
         StringBuilder d = new StringBuilder();
         boolean ok = false;
+        lastHostCleanOk = false;
         try {
             ok = cleanupInstrument(d);
         } catch (Throwable t) {
@@ -629,58 +632,72 @@ public class Deploy {
      * 结论走 result.txt 由 FTP 读，不依赖 RPC 回包。
      */
     private boolean cleanupInstrument(StringBuilder d) {
-        try {
-            ftp().mkdir(".p7cleanup");
-            ftp().put(P_CLEAN, readAsset("full-cleanup.sh"));
-            ftp().chmod(0755, P_CLEAN);
-            d.append("清理脚本已上传\n");
-        } catch (Throwable t) {
-            d.append("上传清理脚本失败: ").append(t.getMessage()).append("\n");
-            return false;
-        }
-
-        String launch = "rm -f /data/.p7cleanup/result.txt; "
-                + "setsid sh /data/.p7cleanup/full-cleanup.sh </dev/null >/dev/null 2>&1 & "
-                + "echo CLEAN_STARTED";
-        String r = execViaInstrument(launch, d);
-        if (r == null || !r.contains("CLEAN_STARTED")) {
-            d.append("清理脚本未能启动（管理通道无响应）\n");
-            return false;
-        }
-
-        String res = null;
-        long end = System.currentTimeMillis() + CLEANUP_WAIT_MS;
-        while (System.currentTimeMillis() < end) {
+        // 脚本目录优先用隐藏名；个别 FTP 拒绝点目录时退到普通目录。
+        // 脚本自己用 dirname $0 定位 result.txt，所以这里给哪个目录它都能对上。
+        String dir = null;
+        for (String cand : new String[]{".p7cleanup", "p7cleanup_tmp"}) {
             try {
-                byte[] b = ftp().get(P_CLEAN_OUT);
-                if (b != null && b.length > 0) {
-                    String s = new String(b, "UTF-8");
-                    if (s.contains("CLEANUP_OK") || s.contains("CLEANUP_PARTIAL")) {
-                        res = s;
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) { }
-            try { Thread.sleep(600); } catch (Throwable ignored) { }
+                ftp().mkdir(cand);
+                ftp().put(cand + "/full-cleanup.sh", readAsset("full-cleanup.sh"));
+                dir = cand;
+                break;
+            } catch (Throwable t) {
+                d.append("上传到 ").append(cand).append(" 失败: ").append(t.getMessage()).append("\n");
+            }
         }
-        if (res == null) {
-            d.append("等待清理结果超时\n");
+        if (dir == null) {
+            d.append("清理脚本上传失败\n");
             return false;
         }
-        d.append(res.trim()).append("\n");
 
-        // 结果读完就把脚本和 result.txt 一起删掉，不给仪表留垃圾
-        execViaInstrument("rm -rf /data/.p7cleanup", new StringBuilder());
-        boolean ok = res.contains("CLEANUP_OK");
-        if (ok) reset();
-        return ok;
+        final String base = "/data/" + dir;
+        try {
+            String launch = "rm -f " + base + "/result.txt; "
+                    + "setsid sh " + base + "/full-cleanup.sh </dev/null >/dev/null 2>&1 & "
+                    + "echo CLEAN_STARTED";
+            String r = execViaInstrument(launch, d);
+            if (r == null || !r.contains("CLEAN_STARTED")) {
+                d.append("清理脚本未能启动（管理通道无响应）\n");
+                return false;
+            }
+
+            String res = null;
+            long end = System.currentTimeMillis() + CLEANUP_WAIT_MS;
+            while (System.currentTimeMillis() < end) {
+                try {
+                    // 先 SIZE 探活：文件不存在时 Ftp.get() 会丢掉连接重建，
+                    // 600ms 一轮轮询能把 FTP 打成一串重复登录。
+                    if (ftp().size(base + "/result.txt") > 0) {
+                        byte[] b = ftp().get(base + "/result.txt");
+                        String s = b == null ? "" : new String(b, "UTF-8");
+                        if (s.contains("CLEANUP_OK") || s.contains("CLEANUP_PARTIAL")) {
+                            res = s;
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) { }
+                try { Thread.sleep(600); } catch (Throwable ignored) { }
+            }
+            if (res == null) {
+                d.append("等待清理结果超时\n");
+                return false;
+            }
+            d.append(res.trim()).append("\n");
+            // 结论要求：出现 CLEANUP_OK，且没有任何一步报 FAIL（WARN 允许，但会留在清单里）
+            return res.contains("CLEANUP_OK") && !res.contains("STATUS=FAIL");
+        } finally {
+            // 成功、超时、异常都不把脚本和 result.txt 留在仪表上
+            execViaInstrument("rm -rf " + base, new StringBuilder());
+            reset();
+        }
     }
 
     /** 车机侧残留：/data/local/tmp 白名单外清空；Download 只留最新一个回滚包 */
     private void cleanupHost(StringBuilder d) {
         String tmp = "T=/data/local/tmp; mkdir -p $T/.p7trash; "
                 + "for f in \"$T\"/* \"$T\"/.[!.]*; do b=${f##*/}; "
-                + "case \"$b\" in adbkey|adbkey.pub|.studio|bin.mt.plus|shizuku|dalvik-cache|.p7trash) continue;; esac; "
+                + "case \"$b\" in adbkey|adbkey.pub|.studio|bin.mt.plus|shizuku|dalvik-cache"
+                + "|p7volt.jar|p7bsd.jar|.p7trash) continue;; esac; "
                 + "[ -e \"$f\" ] || continue; mv \"$f\" \"$T/.p7trash/\" 2>/dev/null; done; "
                 + "sync; rm -rf \"$T/.p7trash\"; echo TMP_OK";
         String dl = "D=/sdcard/Download; mkdir -p /sdcard/.p7trash; "
@@ -692,17 +709,23 @@ public class Deploy {
                 + "[ \"$f\" = \"$KEEP\" ] && continue; [ -f \"$f\" ] || continue; "
                 + "mv \"$f\" /sdcard/.p7trash/ 2>/dev/null; done; "
                 + "sync; rm -rf /sdcard/.p7trash; echo DL_OK";
-        d.append(hostCmd("清 /data/local/tmp", tmp, "TMP_OK"));
-        d.append(hostCmd("清 Download 测试包", dl, "DL_OK"));
+        boolean a = hostCmd(d, "清 /data/local/tmp", tmp, "TMP_OK");
+        boolean b = hostCmd(d, "清 Download 测试包", dl, "DL_OK");
+        lastHostCleanOk = a && b;
     }
 
-    private String hostCmd(String label, String cmd, String token) {
+    private boolean hostCmd(StringBuilder d, String label, String cmd, String token) {
         try {
-            String r = LocalAdb.shell(ctx, cmd, 25000);
-            boolean ok = r != null && r.contains(token);
-            return label + "：" + (ok ? "完成" : "未确认（" + (r == null ? "无输出" : r.trim()) + "）") + "\n";
+            String r = LocalAdb.shell(ctx, cmd, 40000);
+            if (r != null && r.contains(token)) {
+                d.append(label).append("：完成\n");
+                return true;
+            }
+            d.append(label).append("：未确认（").append(r == null ? "无输出" : r.trim()).append("）\n");
+            return false;
         } catch (Throwable t) {
-            return label + " 失败：" + t.getMessage() + "\n";
+            d.append(label).append(" 失败：").append(t.getMessage()).append("\n");
+            return false;
         }
     }
 

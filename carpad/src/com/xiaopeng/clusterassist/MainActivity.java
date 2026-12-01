@@ -68,6 +68,8 @@ public class MainActivity extends Activity {
     /** 「恢复默认位置」按钮：锁定歌词位置时置灰，避免绕过锁定 */
     private TextView btnLyricReset;
     private TextView btnStart, btnStop;
+    /** 彻底清理进行中标志，防连点重复触发 */
+    private boolean cleaning;
 
     private PillSwitch swMaster, swTpmsP, swTpmsD, swBsd, swTpmsHi, swCabin, swVolt, swNav, swLyric,
             swLyricBottom, swTripDist, swTripTime, swTripSpeed, swTripKwh, swDebug, swBridge, swTl,
@@ -2719,10 +2721,10 @@ public class MainActivity extends Activity {
                         + "1. 停数据桥与盲区探针，避免清理时还在推数据\n"
                         + "2. 优雅停仪表端程序，并校验前景层已清空\n"
                         + "3. 原子删除仪表 /data/p7assist（二进制 / 字体 / 日志 / 视频包）\n"
-                        + "4. 用原厂备份还原 rc.local，清掉累积的 rc.local.bak.*\n"
+                        + "4. 用原厂备份还原 rc.local（无备份时剔除自启行），清掉累积的 rc.local.bak.*\n"
                         + "5. 清仪表 /data 上的清理残留\n"
                         + "6. 清车机 /data/local/tmp 实验文件；Download 里本项目测试包只留最新一个回滚包\n\n"
-                        + "仪表会回到出厂显示，原厂功能不受影响。\n"
+                        + "仪表会回到出厂显示，ECU 自身的仪表界面不受影响。\n"
                         + "此操作不可撤销，要恢复得重新点「一键部署」。")
                 .setPositiveButton("确认清理", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) { doFullCleanup(); }
@@ -2732,6 +2734,11 @@ public class MainActivity extends Activity {
     }
 
     private void doFullCleanup() {
+        if (cleaning) {
+            toast("清理正在进行中…");
+            return;
+        }
+        cleaning = true;
         toast("正在彻底清理，约 10–30 秒…");
         new Thread(new Runnable() {
             @Override public void run() {
@@ -2747,13 +2754,27 @@ public class MainActivity extends Activity {
                     diag.append("异常: ").append(t).append("\n");
                 }
                 final boolean fok = ok;
+                final boolean hostOk = deploy.lastHostCleanOk;
                 final String fdiag = diag.toString();
                 main.post(new Runnable() {
                     @Override public void run() {
+                        cleaning = false;
                         if (swBridge != null) swBridge.setCheckedSilently(false);
                         if (swMaster != null) swMaster.setCheckedSilently(false);
-                        tvDeploy.setText((fok ? "● 已彻底清理\n" : "○ 清理未完全成功\n") + fdiag);
-                        toast(fok ? "已彻底清理" : "清理未完全成功，请看下方清单");
+                        String head;
+                        String tip;
+                        if (!fok) {
+                            head = "○ 清理未完全成功\n";
+                            tip = "清理未完全成功，请看下方清单";
+                        } else if (!hostOk) {
+                            head = "● 仪表已清理（车机侧未完成）\n";
+                            tip = "仪表已清理，车机侧未完成，请看下方清单";
+                        } else {
+                            head = "● 已彻底清理\n";
+                            tip = "已彻底清理";
+                        }
+                        tvDeploy.setText(head + fdiag);
+                        toast(tip);
                     }
                 });
             }
