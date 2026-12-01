@@ -38,6 +38,15 @@ public class Deploy {
     public static final String P_WATCH = DIR + "p7watch.sh";
     public static final String P_INSTALL = DIR + "install-autostart.sh";
     public static final String P_UNINSTALL = DIR + "uninstall-autostart.sh";
+    /**
+     * 彻底清理用的脚本与结果文件。故意放在 p7assist/ 之外：
+     * 清理要删的就是 p7assist 整个目录，脚本放里面会把自己删掉。
+     */
+    public static final String P_CLEAN_DIR = ".p7cleanup/";
+    public static final String P_CLEAN = P_CLEAN_DIR + "full-cleanup.sh";
+    public static final String P_CLEAN_OUT = P_CLEAN_DIR + "result.txt";
+    /** 等仪表侧清理脚本跑完的上限（实测 <5s，留足余量给慢盘） */
+    private static final long CLEANUP_WAIT_MS = 45000;
 
     private final Context ctx;
     private final Prefs prefs;
@@ -581,6 +590,153 @@ public class Deploy {
         }
         if (diag != null) diag.append(d);
         return ok;
+    }
+
+    /**
+     * 彻底清理：仪表侧（原子、可复核）+ 车机侧残留。
+     *
+     * 与 {@link #uninstall} 的分工：uninstall 只保证「进程停 + 目录删 + 自启去掉」；
+     * 这里在此之上补四件事，都是在实车上踩过坑才加上的：
+     *   1. 优雅停（p7assistctl stop）并校验 fb1 是否真的全零，kill -9 会留残影；
+     *   2. 删目录走「同分区 mv → sync → rm -rf」，rename 原子，不会留半个目录；
+     *   3. rc.local 用原厂备份原子还原，并清掉 /etc/rc.d 里累积的冗余 .bak；
+     *   4. 顺带清掉车机 /data/local/tmp 的实验文件和 Download 里的测试包。
+     *
+     * 仪表侧失败不影响车机侧，两边的结论都会写进 diag。必须在后台线程调用。
+     */
+    public boolean fullCleanup(StringBuilder diag) {
+        StringBuilder d = new StringBuilder();
+        boolean ok = false;
+        try {
+            ok = cleanupInstrument(d);
+        } catch (Throwable t) {
+            d.append("仪表清理异常: ").append(t).append("\n");
+        }
+        try {
+            cleanupHost(d);
+        } catch (Throwable t) {
+            d.append("车机清理异常: ").append(t).append("\n");
+        }
+        if (diag != null) diag.append(d);
+        return ok;
+    }
+
+    /**
+     * 仪表侧清理：FTP 传脚本 → 30510 只发一条短命令启动 → FTP 轮询结果。
+     *
+     * 为什么这样拆：30510 在实车上经常「连得上但零响应」，长命令半途断掉会留下
+     * 半截状态；把动作放进脚本、用 setsid 脱离会话后，连接断不断都不影响执行，
+     * 结论走 result.txt 由 FTP 读，不依赖 RPC 回包。
+     */
+    private boolean cleanupInstrument(StringBuilder d) {
+        try {
+            ftp().mkdir(".p7cleanup");
+            ftp().put(P_CLEAN, readAsset("full-cleanup.sh"));
+            ftp().chmod(0755, P_CLEAN);
+            d.append("清理脚本已上传\n");
+        } catch (Throwable t) {
+            d.append("上传清理脚本失败: ").append(t.getMessage()).append("\n");
+            return false;
+        }
+
+        String launch = "rm -f /data/.p7cleanup/result.txt; "
+                + "setsid sh /data/.p7cleanup/full-cleanup.sh </dev/null >/dev/null 2>&1 & "
+                + "echo CLEAN_STARTED";
+        String r = execViaInstrument(launch, d);
+        if (r == null || !r.contains("CLEAN_STARTED")) {
+            d.append("清理脚本未能启动（管理通道无响应）\n");
+            return false;
+        }
+
+        String res = null;
+        long end = System.currentTimeMillis() + CLEANUP_WAIT_MS;
+        while (System.currentTimeMillis() < end) {
+            try {
+                byte[] b = ftp().get(P_CLEAN_OUT);
+                if (b != null && b.length > 0) {
+                    String s = new String(b, "UTF-8");
+                    if (s.contains("CLEANUP_OK") || s.contains("CLEANUP_PARTIAL")) {
+                        res = s;
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) { }
+            try { Thread.sleep(600); } catch (Throwable ignored) { }
+        }
+        if (res == null) {
+            d.append("等待清理结果超时\n");
+            return false;
+        }
+        d.append(res.trim()).append("\n");
+
+        // 结果读完就把脚本和 result.txt 一起删掉，不给仪表留垃圾
+        execViaInstrument("rm -rf /data/.p7cleanup", new StringBuilder());
+        boolean ok = res.contains("CLEANUP_OK");
+        if (ok) reset();
+        return ok;
+    }
+
+    /** 车机侧残留：/data/local/tmp 白名单外清空；Download 只留最新一个回滚包 */
+    private void cleanupHost(StringBuilder d) {
+        String tmp = "T=/data/local/tmp; mkdir -p $T/.p7trash; "
+                + "for f in \"$T\"/* \"$T\"/.[!.]*; do b=${f##*/}; "
+                + "case \"$b\" in adbkey|adbkey.pub|.studio|bin.mt.plus|shizuku|dalvik-cache|.p7trash) continue;; esac; "
+                + "[ -e \"$f\" ] || continue; mv \"$f\" \"$T/.p7trash/\" 2>/dev/null; done; "
+                + "sync; rm -rf \"$T/.p7trash\"; echo TMP_OK";
+        String dl = "D=/sdcard/Download; mkdir -p /sdcard/.p7trash; "
+                + "KEEP=$(ls -t $D/P7ClusterAssist_*.apk 2>/dev/null | head -1); "
+                + "for f in $D/P7ClusterAssist_*.apk $D/p7assist-*.apk $D/P7Assist-*.apk "
+                + "$D/P7Assistant_*.apk $D/P7_ViewAssist*.apk $D/P7_lyric*.apk $D/P7_v*.apk "
+                + "$D/diplay-*.apk $D/opultra-*.apk $D/ICCast*.apk $D/p7v*.apk $D/lyric*.apk "
+                + "$D/仪表*.apk; do "
+                + "[ \"$f\" = \"$KEEP\" ] && continue; [ -f \"$f\" ] || continue; "
+                + "mv \"$f\" /sdcard/.p7trash/ 2>/dev/null; done; "
+                + "sync; rm -rf /sdcard/.p7trash; echo DL_OK";
+        d.append(hostCmd("清 /data/local/tmp", tmp, "TMP_OK"));
+        d.append(hostCmd("清 Download 测试包", dl, "DL_OK"));
+    }
+
+    private String hostCmd(String label, String cmd, String token) {
+        try {
+            String r = LocalAdb.shell(ctx, cmd, 25000);
+            boolean ok = r != null && r.contains(token);
+            return label + "：" + (ok ? "完成" : "未确认（" + (r == null ? "无输出" : r.trim()) + "）") + "\n";
+        } catch (Throwable t) {
+            return label + " 失败：" + t.getMessage() + "\n";
+        }
+    }
+
+    /**
+     * 发一条命令到仪表的 30510：先直连，失败再走车机 shell 中继。
+     * 返回 null 表示两条路都没拿到非空回包。
+     */
+    private String execViaInstrument(String cmd, StringBuilder d) {
+        try {
+            String r = IcRpc.execVia(prefs.host, IcRpc.IC_RPC_PORT, cmd);
+            if (r != null && r.length() > 0) return r;
+            d.append("30510 直连无回包\n");
+        } catch (Throwable t) {
+            d.append("30510 直连失败: ").append(t.getMessage()).append("\n");
+        }
+        IcRelay relay = null;
+        try {
+            relay = new IcRelay(ctx, prefs.host);
+            relay.start();
+            for (String h : relay.loopbackHosts()) {
+                try {
+                    String r = IcRpc.execVia(h, IcRelay.PORT, cmd);
+                    if (r != null && r.length() > 0) return r;
+                } catch (Throwable ignored) { }
+            }
+            d.append("中继无回包\n");
+        } catch (Throwable t) {
+            d.append("中继失败: ").append(t.getMessage()).append("\n");
+        } finally {
+            if (relay != null) {
+                try { relay.stop(); } catch (Throwable ignored) { }
+            }
+        }
+        return null;
     }
 
     public boolean probeAlive(int timeoutMs) {

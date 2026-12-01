@@ -1,4 +1,4 @@
-# P7 仪表助手 · 源码（v2.19.4 · 打灯影像版）
+# P7 仪表助手 · 源码（v2.19.5 · 打灯影像版）
 
 小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.19.4 的完整源码，对应 APK：`P7仪表助手_v2.19.4.apk`。
 
@@ -299,6 +299,19 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
      不写盘，重启后以 APP 存的值为准。
    - 参数读回按 getter → flatten → 内部 `mMap` 兼容不同固件；失败会记录原因，但不视为当前画面已确认。
 
+11. **「彻底清理」和「卸载」不是一回事**。
+    「卸载并还原仪表」只保证「进程停 + 目录删 + 自启去掉」；「彻底清理」在此之上补四件事，全部来自真机踩坑：
+    - 先 `p7assistctl stop` 优雅停，再校验 fb1 是否全零（`dd` 与 `/dev/zero` 比 md5）；`kill -9` 时 daemon 的 `restore()` 不执行，
+      前景层最后一帧会一直留在屏上；
+    - 删 `/data/p7assist` 走「同分区 `mv` → `sync` → `rm -rf`」，rename 是原子操作，进程还在写日志时也不会留下半个目录；
+    - `rc.local` 用 193 B 原厂备份原子替换（临时名 → `sync` → `mv -f`），并清掉 `/etc/rc.d` 里累积的 `rc.local.bak.*`；
+      任何退出路径都以 `remount,ro` 收尾（`trap` + 成功路径内联双保险）；
+    - 车机侧清 `/data/local/tmp`（保留 `adbkey`/`.studio`/`bin.mt.plus`/`shizuku`/`dalvik-cache` 白名单）与 `Download` 里的测试包
+      （只留最新一个 `P7ClusterAssist_*.apk` 作回滚）。
+    实现上脚本就是 `carpad/assets/full-cleanup.sh`，App 用 FTP 传到 `/data/.p7cleanup/` 再执行——**必须放在 `p7assist/` 之外**，
+    否则会把自己删掉；30510 只发一条 `setsid sh … &` 短命令（实车上这条通道常在半路断），结论写 `/data/.p7cleanup/result.txt`
+    由 FTP 轮询，不依赖 RPC 回包。
+
 ---
 
 ## 五、目录
@@ -339,6 +352,8 @@ carpad/
     charge.pack            充电动画帧包（P7VP）
     chargeanm/*.jpg        逐帧投屏兜底帧
     Alibaba-PuHuiTi-Regular.ttf   中文字体
+    full-cleanup.sh        彻底清理脚本（传到 /data/.p7cleanup 执行，见第四节第 11 条）
+    install-autostart.sh uninstall-autostart.sh   rc.local 自启安装/移除
   res/ AndroidManifest.xml build.sh build-mac.sh
 
 instrument/
