@@ -280,6 +280,11 @@ func boolInt(b bool) int {
 // ---------- 值解析（兼容 int/float/string/JSON 字符串） ----------
 
 func intOf(v any) (int, bool) {
+	// ECluster 的属性值是 (iiix)/(iisx) 结构：先取内层第 3 个元素（真正业务值）。
+	// PropertiesChanged 里 godbus 会把它解成 []any，而不是裸 int/string。
+	if a, ok := v.([]any); ok && len(a) >= 3 {
+		return intOf(a[2])
+	}
 	switch n := v.(type) {
 	case int:
 		return n, true
@@ -326,6 +331,19 @@ func textOf(v any) string {
 	}
 	if b, ok := v.([]byte); ok {
 		return string(b)
+	}
+	// (iisx) 结构：优先取内层字符串（wheelKey/sync/phone 的 JSON 都在这里）。
+	if a, ok := v.([]any); ok {
+		if len(a) >= 3 {
+			if s, ok := a[2].(string); ok {
+				return s
+			}
+		}
+		for _, e := range a {
+			if s, ok := e.(string); ok {
+				return s
+			}
+		}
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -391,6 +409,12 @@ func doorAny(v any) (bool, bool) {
 		}
 		return false, true
 	case []any:
+		// (iiaix) 结构：内层数组在 index 2。
+		if len(a) >= 3 {
+			if any, ok := doorAny(a[2]); ok {
+				return any, true
+			}
+		}
 		for _, n := range a {
 			if k, ok := intOf(n); ok && k != 0 {
 				return true, true

@@ -180,3 +180,45 @@ func TestPopupStatusDiagnostics(t *testing.T) {
 		t.Fatalf("默认开关错: %+v", doc)
 	}
 }
+
+func TestPopupDBusStructValues(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	ts := int64(14907873300113)
+	structStr := func(s string) []any { return []any{int32(0), int32(0), s, ts} }
+
+	// host_icm_wheel_key 在 PropertiesChanged 里是 (iisx) 结构，不是裸字符串。
+	p := newPopupDetector()
+	p.observeProperty("host_icm_wheel_key", structStr(`{"wheelKey":1002}`), now)
+	if g := p.gate(now); !g.L {
+		t.Fatalf("结构体 wheelKey 未触发左侧: %+v", g)
+	}
+
+	// 手机来电 (iisx)
+	p = newPopupDetector()
+	p.observeProperty("host_icm_bluetooth_phone", structStr(`{"status":1}`), now)
+	if g := p.gate(now); !g.R || g.Why != "call" {
+		t.Fatalf("结构体 phone 未触发右侧: %+v", g)
+	}
+
+	// 切卡菜单 (iisx)
+	p = newPopupDetector()
+	p.observeProperty("host_icm_sync_signal", structStr(`{"LeftSwitchMode":1,"SyncProgress":1}`), now)
+	if g := p.gate(now); !g.L {
+		t.Fatalf("结构体 sync 未触发左侧: %+v", g)
+	}
+
+	// 车门 (iiaix)
+	p = newPopupDetector()
+	p.observeProperty("host_bcm_door", []any{int32(0), int32(0), []int32{0, 1, 0, 0}, ts}, now)
+	p.observeProperty("host_vcu_current_gearlev", []any{int32(0), int32(0), int32(1), ts}, now)
+	if g := p.gate(now); !g.L {
+		t.Fatalf("结构体车门未触发左侧: %+v", g)
+	}
+
+	// ACC tips (iiix)
+	p = newPopupDetector()
+	p.observeProperty("host_mcu_eautopilot_tips_id", []any{int32(0), int32(0), int32(188), ts}, now)
+	if g := p.gate(now); !g.L || g.Why != "tips" {
+		t.Fatalf("结构体 tips 未触发左侧: %+v", g)
+	}
+}
