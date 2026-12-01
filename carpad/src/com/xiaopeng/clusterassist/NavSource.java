@@ -141,6 +141,9 @@ public final class NavSource {
                     dTime = dt[1];
                     hasData = true;
                 }
+                // 日志里 stop 之后还会有新的导航数据（同一次会话里 "结束→重新开始"、
+                // 或者环形缓冲里压着上一轮 stop）：按出现顺序，后面的数据要能压掉 stop。
+                if (hasData) stop = false;
                 if (dt[2] >= 0) {
                     dArrive = fmtArrive((int) dt[2], (int) dt[3]);
                 }
@@ -161,6 +164,7 @@ public final class NavSource {
                 if (dt[2] >= 0) {
                     dArrive = fmtArrive((int) dt[2], (int) dt[3]);
                 }
+                if (hasData) stop = false;   // 同上：新的 NaviInfo 比窗口里的旧 stop 新
             }
         }
 
