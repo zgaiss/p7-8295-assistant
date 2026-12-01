@@ -11,7 +11,8 @@ package main
 // 并发约定：
 //   - ext 与状态都在 mu 下交接，渲染主循环只做一次内存拷贝 + json.Marshal；
 //   - 状态帧走深度 1 的通道 + 非阻塞投递：对端不读只会丢帧，绝不阻塞 20fps 渲染；
-//   - 单客户端：新状态流顶掉旧流，避免车机重启后旧连接吊着不放、status.json 一直不落盘。
+//   - 允许多条状态流并存：车机重连期间新旧会短暂重叠，现场诊断 `curl` 也不会把
+//     App 挤掉（早期「新流顶掉旧流」的写法会让两边互相踢，看起来像链路不稳）。
 //
 // 监听无鉴权，与 FTP（root/空密码）、30510、9002 同处一个信任域，只影响显示数据。
 
@@ -39,8 +40,7 @@ const (
 
 // linkStream 是一条在线的状态流（一个 HTTP 长响应）。
 type linkStream struct {
-	ch   chan []byte
-	done chan struct{}
+	ch chan []byte
 }
 
 // link 是 daemon 起的那一个长连接服务实例（未启用/没起来时为 nil）。
@@ -66,7 +66,9 @@ type linkSrv struct {
 	extSeq uint64
 	last   []byte
 	lastAt time.Time
-	stream *linkStream
+	// streams 是当前所有在线状态流。用集合而不是单个指针：
+	// 车机重连时新旧交接有重叠，诊断 curl 也不该把 App 顶掉。
+	streams map[*linkStream]struct{}
 
 	srv *http.Server
 	ln  net.Listener
@@ -124,7 +126,7 @@ func (l *linkSrv) addr() string {
 func (l *linkSrv) online() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.stream != nil
+	return len(l.streams) > 0
 }
 
 // extSnapshot 取最近一次车机推来的 ext 与接收时刻。
@@ -148,24 +150,34 @@ func (l *linkSrv) publishStatus(doc statusDoc) bool {
 	now := time.Now()
 	l.mu.Lock()
 	l.last, l.lastAt = b, now
-	s := l.stream
+	targets := make([]*linkStream, 0, len(l.streams))
+	for s := range l.streams {
+		targets = append(targets, s)
+	}
 	l.mu.Unlock()
-	if s == nil {
+	if len(targets) == 0 {
 		return false
 	}
+	for _, s := range targets {
+		pushLatest(s.ch, b)
+	}
+	return true
+}
+
+// pushLatest 非阻塞投递一帧：队列满就丢掉旧帧再放新的（车机只关心最新状态）。
+func pushLatest(ch chan []byte, b []byte) {
 	select {
-	case s.ch <- b:
-	default: // 队列已满：丢掉旧帧再放新的，保证车机看到的是最新状态
+	case ch <- b:
+	default:
 		select {
-		case <-s.ch:
+		case <-ch:
 		default:
 		}
 		select {
-		case s.ch <- b:
+		case ch <- b:
 		default:
 		}
 	}
-	return true
 }
 
 // handleExt 接收车机推来的完整 ext 快照。
@@ -218,23 +230,23 @@ func (l *linkSrv) handleStatus(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 
-	s := &linkStream{ch: make(chan []byte, linkStatusQ), done: make(chan struct{})}
+	s := &linkStream{ch: make(chan []byte, linkStatusQ)}
 	l.mu.Lock()
-	old := l.stream
-	l.stream = s
+	if l.streams == nil {
+		l.streams = map[*linkStream]struct{}{}
+	}
+	l.streams[s] = struct{}{}
+	online := len(l.streams)
 	last := l.last
 	lastAt := l.lastAt
 	l.mu.Unlock()
-	if old != nil {
-		close(old.done) // 单客户端：新流顶掉旧流
-		l.logf("长连接: 新车机状态流接入，旧流被顶替")
-	} else {
-		l.logf("长连接: 车机状态流已接入")
-	}
+	l.logf("长连接: 车机状态流接入（在线 %d 条）", online)
 	defer func() {
-		if l.detach(s) {
-			l.logf("长连接: 车机状态流断开")
-		}
+		l.mu.Lock()
+		delete(l.streams, s)
+		left := len(l.streams)
+		l.mu.Unlock()
+		l.logf("长连接: 状态流断开（在线 %d 条）", left)
 	}()
 
 	w.WriteHeader(http.StatusOK)
@@ -250,8 +262,6 @@ func (l *linkSrv) handleStatus(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.done:
-			return
 		case b := <-s.ch:
 			if err := writeStatusLine(w, b); err != nil {
 				return
@@ -259,17 +269,6 @@ func (l *linkSrv) handleStatus(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		}
 	}
-}
-
-// detach 清掉流归属；返回它是否仍是当前流（被顶替的旧流不重复打日志）。
-func (l *linkSrv) detach(s *linkStream) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stream == s {
-		l.stream = nil
-		return true
-	}
-	return false
 }
 
 func writeStatusLine(w io.Writer, b []byte) error {

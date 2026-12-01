@@ -172,7 +172,8 @@ func TestLinkStatusStream(t *testing.T) {
 	waitUntil(t, 2*time.Second, "断开后 online=false", func() bool { return !l.online() })
 }
 
-func TestLinkStatusSingleClient(t *testing.T) {
+// 多条状态流并存：车机重连的重叠期、以及现场用 curl 诊断时，都不能互相挤掉。
+func TestLinkStatusMultiClient(t *testing.T) {
 	l := startTestLink(t)
 	first, err := http.Get("http://" + l.addr() + "/v1/status")
 	if err != nil {
@@ -180,7 +181,7 @@ func TestLinkStatusSingleClient(t *testing.T) {
 	}
 	defer first.Body.Close()
 	waitUntil(t, 2*time.Second, "first online", l.online)
-	rd := bufio.NewReader(first.Body)
+	rd1 := bufio.NewReader(first.Body)
 
 	second, err := http.Get("http://" + l.addr() + "/v1/status")
 	if err != nil {
@@ -188,11 +189,31 @@ func TestLinkStatusSingleClient(t *testing.T) {
 	}
 	defer second.Body.Close()
 	waitUntil(t, 2*time.Second, "second online", l.online)
+	rd2 := bufio.NewReader(second.Body)
 
-	// 旧流必须被顶掉：读到 EOF（handler 返回，chunked 正常收尾），而不是一直挂着。
-	// 只读一次：并发 ReadString 同一个 bufio.Reader 会打架。
-	if _, ok := readLineWithin(rd, 3*time.Second); ok {
-		t.Fatal("旧状态流没有被新流顶替")
+	if !l.publishStatus(statusDoc{Mode: "park", Version: "multi"}) {
+		t.Fatal("有状态流时 publishStatus 应返回 true")
+	}
+	if line, ok := readLineWithin(rd1, 2*time.Second); !ok || !strings.Contains(line, "multi") {
+		t.Fatalf("第一条流没收到状态帧: %q", line)
+	}
+	if line, ok := readLineWithin(rd2, 2*time.Second); !ok || !strings.Contains(line, "multi") {
+		t.Fatalf("第二条流没收到状态帧: %q", line)
+	}
+
+	// 关掉一条：剩下的还能继续收，online 保持 true
+	first.Body.Close()
+	waitUntil(t, 2*time.Second, "第一条流被移除", func() bool {
+		l.mu.Lock()
+		n := len(l.streams)
+		l.mu.Unlock()
+		return n == 1
+	})
+	if !l.publishStatus(statusDoc{Mode: "drive", Version: "still-here"}) {
+		t.Fatal("还剩一条流，online 应保持 true")
+	}
+	if line, ok := readLineWithin(rd2, 2*time.Second); !ok || !strings.Contains(line, "still-here") {
+		t.Fatalf("剩下的流没有继续收到状态: %q", line)
 	}
 	second.Body.Close()
 	waitUntil(t, 2*time.Second, "全部断开后 online=false", func() bool { return !l.online() })
