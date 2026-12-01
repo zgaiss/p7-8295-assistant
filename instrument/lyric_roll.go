@@ -61,6 +61,11 @@ func updateLyricRoll(cur, next, title string, now time.Time) (float64, bool) {
 		r.lineStart = now
 	}
 	if cur == r.cur {
+		// 连续两句歌词相同（A,A → A,B）时当前行不变，但下一行变了：
+		// 必须刷新 next，否则预览会一直停在旧的 A，且下一步 B 前进也识别不出来。
+		if next != r.next {
+			r.next = next
+		}
 		return 1, false
 	}
 	if cur == r.next && r.next != "" {

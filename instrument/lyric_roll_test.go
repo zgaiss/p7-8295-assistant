@@ -99,3 +99,20 @@ func TestLyricScrollConfigDefault(t *testing.T) {
 		t.Fatal("显式 false 应关闭")
 	}
 }
+
+func TestLyricRollSameLineNextRefresh(t *testing.T) {
+	resetLyricRoll()
+	now := time.Unix(1700000000, 0)
+	updateLyricRoll("A", "A", "song", now)
+	updateLyricRoll("A", "B", "song", now.Add(time.Second))
+	if lyrRoll.cur != "A" || lyrRoll.next != "B" {
+		t.Fatalf("同句重复时 next 应刷新: %+v", lyrRoll)
+	}
+	rows := lyricRows(1, false)
+	if rows[2].text != "B" {
+		t.Fatalf("静态下一行应为 B: %+v", rows)
+	}
+	if _, anim := updateLyricRoll("B", "C", "song", now.Add(2*time.Second)); !anim {
+		t.Fatal("刷新后 B 应能按前进一行触发动画")
+	}
+}
