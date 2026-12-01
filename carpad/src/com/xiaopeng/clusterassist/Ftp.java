@@ -222,6 +222,9 @@ public class Ftp implements Transport {
                 String r = reply("SIZE " + remote);
                 if (r.startsWith("213")) return Long.parseLong(r.substring(4).trim());
             } catch (Throwable ignored) {
+                // 命令超时/写失败通常是控制连接半死：丢掉它，下次调用重新握手。
+                // 不丢的话 ensure() 会一直复用这条死连接，轮询永远拿不到应答。
+                dropQuietly();
             }
             return -1;
         }

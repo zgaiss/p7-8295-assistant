@@ -68,6 +68,8 @@ public class MainActivity extends Activity {
     /** 「恢复默认位置」按钮：锁定歌词位置时置灰，避免绕过锁定 */
     private TextView btnLyricReset;
     private TextView btnStart, btnStop;
+    /** 彻底清理进行中标志，防连点重复触发 */
+    private boolean cleaning;
 
     private PillSwitch swMaster, swTpmsP, swTpmsD, swBsd, swTpmsHi, swCabin, swVolt, swNav, swLyric,
             swLyricBottom, swTripDist, swTripTime, swTripSpeed, swTripKwh, swDebug, swBridge, swTl,
@@ -843,10 +845,13 @@ public class MainActivity extends Activity {
                 ui.button("读取状态", false, new View.OnClickListener() {
                     @Override public void onClick(View v) { refreshStatus(true); }
                 })));
-        // 卸载还原：不可逆操作，单独一行 + 二次确认，避免误触
+        // 卸载/清理：不可逆操作，单独一行 + 二次确认，避免误触
         p.addView(ui.buttonRow(
                 ui.button("卸载并还原仪表", false, new View.OnClickListener() {
                     @Override public void onClick(View v) { confirmUninstall(); }
+                }),
+                ui.button("彻底清理", false, new View.OnClickListener() {
+                    @Override public void onClick(View v) { confirmFullCleanup(); }
                 })));
 
         p.addView(ui.sep());
@@ -2699,6 +2704,77 @@ public class MainActivity extends Activity {
                             tvDeploy.setText("○ 卸载未完成\n" + fdiag);
                             toast("卸载未完成，请看下方提示");
                         }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    /**
+     * 彻底清理的确认框。比「卸载」多写清楚两件事：会动仪表根分区上的 rc.local，
+     * 以及会删车机上的实验文件和测试包——这两条不可撤销，必须让用户先看到。
+     */
+    private void confirmFullCleanup() {
+        new AlertDialog.Builder(this)
+                .setTitle("彻底清理？")
+                .setMessage("会依次做六件事：\n"
+                        + "1. 停数据桥与盲区探针，避免清理时还在推数据\n"
+                        + "2. 优雅停仪表端程序，并校验前景层已清空\n"
+                        + "3. 原子删除仪表 /data/p7assist（二进制 / 字体 / 日志 / 视频包）\n"
+                        + "4. 用原厂备份还原 rc.local（无备份时剔除自启行），清掉累积的 rc.local.bak.*\n"
+                        + "5. 清仪表 /data 上的清理残留\n"
+                        + "6. 清车机 /data/local/tmp 实验文件；Download 里本项目测试包只留最新一个回滚包\n\n"
+                        + "仪表会回到出厂显示，ECU 自身的仪表界面不受影响。\n"
+                        + "此操作不可撤销，要恢复得重新点「一键部署」。")
+                .setPositiveButton("确认清理", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { doFullCleanup(); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doFullCleanup() {
+        if (cleaning) {
+            toast("清理正在进行中…");
+            return;
+        }
+        cleaning = true;
+        toast("正在彻底清理，约 10–30 秒…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                prefs.bridge = false;
+                prefs.master = false;
+                prefs.save(MainActivity.this);
+                LocalAdb.stopProbes(MainActivity.this);
+                StringBuilder diag = new StringBuilder();
+                boolean ok = false;
+                try {
+                    ok = deploy.fullCleanup(diag);
+                } catch (Throwable t) {
+                    diag.append("异常: ").append(t).append("\n");
+                }
+                final boolean fok = ok;
+                final boolean hostOk = deploy.lastHostCleanOk;
+                final String fdiag = diag.toString();
+                main.post(new Runnable() {
+                    @Override public void run() {
+                        cleaning = false;
+                        if (swBridge != null) swBridge.setCheckedSilently(false);
+                        if (swMaster != null) swMaster.setCheckedSilently(false);
+                        String head;
+                        String tip;
+                        if (!fok) {
+                            head = "○ 清理未完全成功\n";
+                            tip = "清理未完全成功，请看下方清单";
+                        } else if (!hostOk) {
+                            head = "● 仪表已清理（车机侧未完成）\n";
+                            tip = "仪表已清理，车机侧未完成，请看下方清单";
+                        } else {
+                            head = "● 已彻底清理\n";
+                            tip = "已彻底清理";
+                        }
+                        tvDeploy.setText(head + fdiag);
+                        toast(tip);
                     }
                 });
             }
