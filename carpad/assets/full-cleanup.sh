@@ -31,11 +31,24 @@ FAILED=0
 say() { echo "$1" >> "$OUT"; }
 bad() { say "$1"; FAILED=1; }
 
-trap 'sync 2>/dev/null; mount -o remount,ro / 2>/dev/null' EXIT
+LOCK=/data/.p7cleanup.lock
+LOCKED=0
+trap '[ "$LOCKED" = "1" ] && rm -rf /data/.p7cleanup.lock; sync 2>/dev/null; mount -o remount,ro / 2>/dev/null' EXIT
 trap 'sync 2>/dev/null; mount -o remount,ro / 2>/dev/null; exit 1' INT TERM
 
 mkdir -p "$BASE" 2>/dev/null
 : > "$OUT"
+
+# 并发保护：30510 回包丢失时 App 会重发一次启动命令，两个实例同时改根分区会互相踩
+if [ -d "$LOCK" ]; then
+    if find "$LOCK" -maxdepth 0 -mmin +5 2>/dev/null | grep -q .; then
+        rm -rf "$LOCK"        # 上一轮异常退出留下的旧锁，接管
+    else
+        say "CLEANUP_BUSY 已有实例在运行，本次跳过"
+        exit 0
+    fi
+fi
+mkdir -p "$LOCK" 2>/dev/null && LOCKED=1
 
 # ---------- 1) 停进程 ----------
 for p in $(ps | grep 'p7watch.sh' | grep -v grep | awk '{print $1}'); do
