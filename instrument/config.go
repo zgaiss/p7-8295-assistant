@@ -491,6 +491,12 @@ type statusDoc struct {
 	PopupMsR int64  `json:"popupMsR"`
 	PopupWhy string `json:"popupWhy"`
 	NavLeft  bool   `json:"navLeft"`
+	// 原厂左右卡原始选择（getprop，-1=读不到）与是否两侧都读到。
+	// 选中不等于可见；实际侧别看 navLeft / lyricSide。
+	CardL     int   `json:"cardL"`
+	CardR     int   `json:"cardR"`
+	CardKnown bool  `json:"cardKnown"`
+	CardAgeMs int64 `json:"cardAgeMs"`
 	// NavShown / LyricShown 是本帧实际画出来的状态（不是配置）：想确认
 	// 「仪表到底显示了导航卡/音乐卡，还是只显示了其中一张」直接看这两个。
 	NavShown bool `json:"navShown"`
@@ -555,7 +561,11 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		ExtAgeMs:      s.extAgeMs,
 		Charging:      charging,
 		Chg:           chgRaw,
-		NavLeft:       cfg.NavLeft,
+		NavLeft:       navSideLeft(cfg, s),
+		CardL:         s.cards.L,
+		CardR:         s.cards.R,
+		CardKnown:     s.cards.known(),
+		CardAgeMs:     s.cards.ageMs(time.Now()),
 		NavShown:      drawn.nav && screenOn,
 		TPMSWarn:      s.tpmsWarn && screenOn,
 		LyricShown:    drawn.lyric && screenOn,

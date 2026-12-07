@@ -413,6 +413,7 @@ func daemonMain() {
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
 	go watchPopup(c, b, stopc)
+	go watchCards(b, lg, stopc)
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
 	go dumpBusProps(c, lg, false)

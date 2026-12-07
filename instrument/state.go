@@ -136,6 +136,10 @@ type snapshot struct {
 	// 左侧卡片一律不画（不移动）。见 popup_dbus.go 的轮询。
 	tpmsWarn bool
 
+	// 原厂左右卡选择（persist.hmi.left_card/right_card，见 cardstate.go）。
+	// 只影响助手导航卡/音乐卡放哪侧；“选中”不等于“可见”。
+	cards oemCards
+
 	busOK    bool
 	extAgeMs int64
 	frames   int64

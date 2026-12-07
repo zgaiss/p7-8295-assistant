@@ -105,6 +105,9 @@ func (p *popupDetector) observeProperty(name string, v any, now time.Time) {
 		}
 	case strings.Contains(n, "host_icm_sync_signal"):
 		p.syncSignal(v)
+	case strings.Contains(n, "host_icm_allcard_refrsh"):
+		// 原厂刷新全部卡片：可能伴随左右选择变化，补读两侧。
+		wakeCardRead()
 	case strings.Contains(n, "host_icm_bluetooth_phone"):
 		if s, ok := statusOf(v); ok {
 			p.call = boolInt(s == 1)
@@ -146,8 +149,10 @@ func (p *popupDetector) wheelKey(k int, now time.Time) {
 		p.keyLAt = now
 	case k == 1081 || k == 1082:
 		p.cardLAt = now
+		wakeCardRead()
 	case k == 1083 || k == 1084:
 		p.cardRAt = now
+		wakeCardRead()
 	}
 }
 
@@ -158,6 +163,11 @@ func (p *popupDetector) syncSignal(v any) {
 	}
 	progress := jsonInt(s, `(?i)"?SyncProgress"?\s*[:=]\s*(-?\d+)`)
 	if progress == 0 {
+		// 菜单从开→关：ECluster 这时才把选择写回 persist.hmi.*，
+		// 叫醒卡片读取循环；250ms 延迟在 watchCards 里做。
+		if p.menuL != 0 || p.menuR != 0 {
+			wakeCardRead()
+		}
 		p.menuL, p.menuR = 0, 0
 		return
 	}

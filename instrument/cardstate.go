@@ -1,0 +1,199 @@
+package main
+
+// 原厂左右卡片选择：仪表本机 getprop。
+//
+// 原厂 ECluster 的 loadCardSetting() 直接读这两个属性，切卡函数也会写回：
+//
+//	persist.hmi.left_card
+//	persist.hmi.right_card
+//
+// 取值（card.kzb）：0=导航地图 1=音乐 2=车况 3=能耗 4=里程；
+// 5 是渲染状态，不保证能手动选到，做摆位时按“未知/无卡”处理。
+//
+// 本文件只读，不写原厂设置；读不到/越界用 -1 表示未知，绝不按 0/1 猜。
+// 另外“选中”不等于“可见”：Card.Visible 在 Kanzi 内，可见性仍由弹窗和
+// 胎压报警避让处理（见 popup.go / paintFrame）。
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	cardUnknown = -1
+	cardNav     = 0
+	cardMusic   = 1
+	cardCar     = 2
+	cardPower   = 3
+	cardTrip    = 4
+	cardSensor  = 5
+)
+
+var (
+	// 变量而不是常量：主机单测可以临时指向假 getprop。
+	cardPropPath    = "/usr/bin/getprop"
+	cardPropTimeout = 500 * time.Millisecond
+	// cardWake 只在切卡事件后叫醒读取循环；容量 1，连按多次只补读一次。
+	cardWake = make(chan struct{}, 1)
+)
+
+// oemCards 最近一次读到的原厂左右卡选择；L/R=-1 表示该侧没读到。
+type oemCards struct {
+	L, R int
+	At   time.Time
+}
+
+func (c oemCards) known() bool { return c.L >= 0 && c.R >= 0 }
+
+// mapSide 地图卡在哪侧。只有恰好一侧是 0 才确定；两边都是 0 时无法区分。
+func (c oemCards) mapSide() (left bool, ok bool) {
+	if !c.known() {
+		return false, false
+	}
+	switch {
+	case c.L == cardNav && c.R != cardNav:
+		return true, true
+	case c.R == cardNav && c.L != cardNav:
+		return false, true
+	}
+	return false, false
+}
+
+// musicSide 音乐卡在哪侧；规则同 mapSide。
+func (c oemCards) musicSide() (left bool, ok bool) {
+	if !c.known() {
+		return false, false
+	}
+	switch {
+	case c.L == cardMusic && c.R != cardMusic:
+		return true, true
+	case c.R == cardMusic && c.L != cardMusic:
+		return false, true
+	}
+	return false, false
+}
+
+// navSideLeft 助手导航卡实际侧别：跟原厂地图；没有地图时放音乐对面；
+// 两边都读不到/都不是 0/1 时回退到配置，不猜。
+func navSideLeft(cfg Config, s snapshot) bool {
+	if left, ok := s.cards.mapSide(); ok {
+		return left
+	}
+	if left, ok := s.cards.musicSide(); ok {
+		return !left
+	}
+	return cfg.NavLeft
+}
+
+func (c oemCards) ageMs(now time.Time) int64 {
+	if c.At.IsZero() {
+		return -1
+	}
+	return now.Sub(c.At).Milliseconds()
+}
+
+// wakeCardRead 让读取循环尽快重读两侧。切卡菜单关闭/按键后原厂才写回，
+// 读取循环自己会再延迟 250ms。
+func wakeCardRead() {
+	select {
+	case cardWake <- struct{}{}:
+	default: // 已经有一个待处理，合并
+	}
+}
+
+// parseCardValue 解析 getprop 的单行输出。只接受 0..5；空值/异常/越界都算未知。
+func parseCardValue(s string) (int, bool) {
+	v, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || v < 0 || v > 5 {
+		return cardUnknown, false
+	}
+	return v, true
+}
+
+func readCardProp(name string) (int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), cardPropTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, cardPropPath, name).Output()
+	if err != nil {
+		return cardUnknown, false
+	}
+	return parseCardValue(string(out))
+}
+
+// setOEMCards 写入最近一次选择；读不到的一侧传 -1。
+func (b *box) setOEMCards(l, r int) {
+	b.mu.Lock()
+	b.s.cards = oemCards{L: l, R: r, At: time.Now()}
+	b.mu.Unlock()
+}
+
+// watchCards 启动先读一次，之后 2s 兜底轮询；切卡事件通过 cardWake 立即补读。
+// getprop 是同步 fork/exec，放独立 goroutine，绝不阻塞渲染主循环。
+func watchCards(b *box, lg *log.Logger, stop <-chan struct{}) {
+	read := func() (int, int) {
+		l, lok := readCardProp("persist.hmi.left_card")
+		r, rok := readCardProp("persist.hmi.right_card")
+		if !lok {
+			l = cardUnknown
+		}
+		if !rok {
+			r = cardUnknown
+		}
+		b.setOEMCards(l, r)
+		return l, r
+	}
+	last := ""
+	logOnce := func(l, r int) {
+		sig := fmt.Sprintf("%d/%d", l, r)
+		if sig == last {
+			return
+		}
+		last = sig
+		lg.Printf("原厂卡片: 左=%s 右=%s", cardName(l), cardName(r))
+	}
+
+	l, r := read()
+	logOnce(l, r)
+
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		case <-cardWake:
+			select {
+			case <-time.After(250 * time.Millisecond):
+			case <-stop:
+				return
+			}
+		}
+		l, r = read()
+		logOnce(l, r)
+	}
+}
+
+func cardName(v int) string {
+	switch v {
+	case cardNav:
+		return "地图(0)"
+	case cardMusic:
+		return "音乐(1)"
+	case cardCar:
+		return "车况(2)"
+	case cardPower:
+		return "能耗(3)"
+	case cardTrip:
+		return "里程(4)"
+	case cardSensor:
+		return "渲染态(5)"
+	default:
+		return "未知(-1)"
+	}
+}

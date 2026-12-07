@@ -206,7 +206,7 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if s.tpmsWarn {
 		hideL = true
 	}
-	navLeft := cfg.NavLeft
+	navLeft := navSideLeft(cfg, s)
 	if !(navLeft && hideL) && !(!navLeft && hideR) {
 		drawn.nav = paintNav(cv, cfg, s, night, applyT)
 	}
@@ -477,7 +477,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 			w    bool
 		}{"m", false})
 	}
-	nx1, nx2 := navCardXs(cfg.NavLeft)
+	nx1, nx2 := navCardXs(navSideLeft(cfg, s))
 	x, y := applyT(nx1, navCardY)
 	drawCard(cv, x, y, "剩余里程 / 时间", segs, fill, border, label, value, unit)
 
@@ -784,7 +784,7 @@ func navCardVisible(cfg Config, s snapshot) bool {
 	if !cfg.Features.Nav || !s.navOK {
 		return false
 	}
-	if cfg.NavLeft {
+	if navSideLeft(cfg, s) {
 		return !s.pop.L
 	}
 	return !s.pop.R
@@ -800,8 +800,20 @@ func lyricSideLeft(cfg Config, s snapshot) bool {
 	if !cfg.Features.lyricCard() {
 		return lyricOnLeft(cfg)
 	}
+	// 音乐卡优先跟原厂音乐卡；只有一侧选中音乐时，导航卡已经按“对面”摆，
+	// 这里仍做一次同侧冲突保护（例如原厂切卡中途两侧短暂同卡）。
+	if left, ok := s.cards.musicSide(); ok {
+		if navCardVisible(cfg, s) && left == navSideLeft(cfg, s) {
+			return !left
+		}
+		return left
+	}
+	// 没有音乐卡但有地图卡：放到地图对面，避免压住原厂地图。
+	if left, ok := s.cards.mapSide(); ok {
+		return !left
+	}
 	if navCardVisible(cfg, s) {
-		return !cfg.NavLeft
+		return !navSideLeft(cfg, s)
 	}
 	return cfg.lyricLeft()
 }
