@@ -161,9 +161,6 @@ var drawn drawnState
 
 func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, night bool) {
 	drawn = drawnState{} // 先按"都没画"算，后面哪张画成功就置位
-	// 原厂左侧胎压面板（低胎压告警）是否在屏：读 fb0 采样，见 occl.go。
-	// 车内暂时没有车机画面（cv.bg=nil，主机预览/测试）时恒为 false。
-	detectOEMLeft(cv.bg)
 	// 充电页是"换页"而不是叠加：开启且正在充电时整屏接管，其余组件一概不画
 	// （对齐原厂 charging.kzb 置顶并隐藏底盘的行为）。
 	// 充电页：只在"充电中"或"调试开关打开"时接管。
@@ -204,6 +201,11 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.popupHide() {
 		hideL, hideR = s.pop.L, s.pop.R
 	}
+	// 胎压报警灯亮：左侧让给原厂胎压面板，左侧卡片（歌词/导航）一律不画，也不移动。
+	// 这是物理遮挡（面板在 fb0 上），不受「弹窗避让」开关控制。
+	if s.tpmsWarn {
+		hideL = true
+	}
 	navLeft := cfg.NavLeft
 	if !(navLeft && hideL) && !(!navLeft && hideR) {
 		drawn.nav = paintNav(cv, cfg, s, night, applyT)
@@ -220,8 +222,8 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 			hideLyric = hideR
 		}
 	}
-	// 左侧被原厂胎压面板占用、而卡片仍判在左（导航在右，右没位）：整卡收起。
-	if occlActive && lyricSideLeft(cfg, s) {
+	// 胎压报警灯亮：左侧让给原厂胎压面板，左侧卡片一律不画（不移动）。
+	if s.tpmsWarn && lyricSideLeft(cfg, s) {
 		hideLyric = true
 	}
 	if !hideLyric {
@@ -800,10 +802,6 @@ func lyricSideLeft(cfg Config, s snapshot) bool {
 	}
 	if navCardVisible(cfg, s) {
 		return !cfg.NavLeft
-	}
-	// 左侧被原厂胎压面板占用：默认侧让到右（右也被导航占着时由调用方整卡收起）
-	if occlActive {
-		return false
 	}
 	return cfg.lyricLeft()
 }

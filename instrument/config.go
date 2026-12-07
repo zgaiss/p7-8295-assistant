@@ -494,8 +494,8 @@ type statusDoc struct {
 	// NavShown / LyricShown 是本帧实际画出来的状态（不是配置）：想确认
 	// 「仪表到底显示了导航卡/音乐卡，还是只显示了其中一张」直接看这两个。
 	NavShown bool `json:"navShown"`
-	// OemLeft 左侧是否被原厂胎压面板占用（fb0 采样检测，见 occl.go）。
-	OemLeft     bool   `json:"oemLeft"`
+	// TPMSWarn 胎压报警灯是否亮（get_host_tpms_sysfaultwarn）；亮时左侧不绘制。
+	TPMSWarn    bool   `json:"tpmsWarn"`
 	LyricShown  bool   `json:"lyricShown"`
 	LyricLeft   bool   `json:"lyricLeft"`
 	LyricScroll bool   `json:"lyricScroll"`
@@ -557,7 +557,7 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Chg:           chgRaw,
 		NavLeft:       cfg.NavLeft,
 		NavShown:      drawn.nav && screenOn,
-		OemLeft:       occlActive && screenOn,
+		TPMSWarn:      s.tpmsWarn && screenOn,
 		LyricShown:    drawn.lyric && screenOn,
 		LyricLeft:     cfg.lyricLeft(),
 		LyricScroll:   cfg.Features.lyricScroll(),

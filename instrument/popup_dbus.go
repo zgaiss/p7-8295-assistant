@@ -97,6 +97,17 @@ func pollPopupOnce(c *busCtx, b *box, now time.Time) {
 		}
 	}
 
+	// 胎压报警灯（低胎压/TPMS 告警，结构体 (iiix) 取第 3 项）：灯亮时左侧让给原厂
+	// 胎压面板，paintFrame 不再往左侧画卡片。读不到按「没亮」处理（fail-open）。
+	warn := false
+	if v, err := c.callVal("get_host_tpms_sysfaultwarn"); err == nil {
+		if n, okv := intOf(v); okv {
+			warn = n != 0
+			ok = true
+		}
+	}
+	b.setTPMSWarn(warn)
+
 	if ok {
 		b.pop.pollOK(now)
 	} else {
