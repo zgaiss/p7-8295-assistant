@@ -284,25 +284,15 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       车机「歌词位置 → 歌词滚动」可关回旧版静态布局；底部歌词布局不受影响。
     - **诊断**：`status.json` 新增 `popupL` / `popupR` / `popupMsL` / `popupMsR` / `popupWhy` / `navLeft` / `lyricScroll`。
       `config.json` 的 `features.popupHide`、`features.lyricScroll`、顶层 `navLeft` 缺失时按默认（开/开/右）处理。
-14. **充电采集改事件驱动，修好 D-Bus 事件通道**（#63）。
+14. **充电页的数据采集**。
 
-    ECluster 的属性本来就有 `PropertiesChanged`：实测充电中 10 秒 108 条，`host_echarge_cur` 43 次、`host_echarge_voltage` 18 次。
-    但旧代码用短横线属性名（`host-vcu-current-gearlev`）匹配、又按标量取 struct 值，事件通道从未生效——挡位/车速实际一直靠 250ms 轮询，
-    充电则是两套 1 秒回路各读一遍 mcu/gun/st/cur，空闲时也在跑。
-
-    现在：
-
-    - `applySignal` 改用下划线属性名（`host_vcu_current_gearlev` 等），并从 `(ii?x)` 结构取第 3 项；挡位/车速事件即时生效。
-      盲区仍只在 `bsdSrc="bus"` 时采信总线指示灯。
-    - 充电状态类属性（`host_mcu_charging_state`、`host_vcu_charge_gun_status`、`host_echarge_status`、SOC、剩余时间等）变化时唤醒采集循环，
-      插枪 / 开充 / 充满立即跑一拍，不再等 1 秒节拍。
-    - 每拍只读 4 个状态量（轻探针），同时喂「充电让出」和「充电页」两套状态机；整页采集（约 30 次）退化为 **30 秒一次对账**，
-      状态翻转（开充/充满/插拔枪）或事件唤醒时立即补一次。电流/电压/SOC/续航/剩余时间/已充时长直接由 PropertiesChanged 刷新。
-      空闲时充电相关 D-Bus 调用约 4 次/秒，充电中约 5 次/秒（原 34 次/秒）；日志每 60 秒打一行 `充电采样: … 轻探针 N 次、整页 M 次`。
-    - 判定规则收敛到 `chargeRaw`（mcu 1/2、gun 2，电流只在两条状态量都读不到时兜底），不再出现「页面接管了、让出没触发」。
-    - **行为不变**：`pageOn` 公式、进 2 出 10 去抖、5 秒冷却、视频启动条件都没改，事件只影响"多快跑到采样点"。
-
-
+    - 分两层：**轻探针**每 1 秒读 4 个状态量（MCU 充电状态、枪状态、桩状态、电流），喂「充电让出」与「充电页接管」两套状态机；
+      **整页采集**（约 30 次，含电池温度、故障标志、续航等）30 秒一次对账，状态翻转（开充/充满/插拔枪）或事件唤醒时立即补一次。
+    - 电流/电压/SOC/续航/剩余时间/已充时长不依赖轮询：ECluster 的 `PropertiesChanged` 一到就写快照，页面按事件频率刷新；
+      未充电时 DBus 的 `[0,100]` 占位读数不采信，功率按 U×I 重算。
+    - 判定规则只有一份 `chargeRaw`：MCU 状态 1/2、枪状态 2 任一命中即充电中，电流仅在两条状态量都读不到时兜底。
+    - 实测充电相关 D-Bus：空闲约 4 次/秒、充电中约 5 次/秒；`hud.log` 每 60 秒打一行 `充电采样: … 轻探针 N 次、整页 M 次`。
+    - `applySignal` 同时处理挡位/车速/盲区的事件（属性名是下划线风格、值是 `(ii?x)` 结构，取第 3 项）；盲区仍只在 `bsdSrc="bus"` 时采信。
 
 ## 五、目录
 

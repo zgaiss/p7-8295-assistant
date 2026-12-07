@@ -19,6 +19,13 @@ func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
 	prevOn, prevPlugged, prevDone := false, false, false
 	kicked := false
 	for {
+		// 事件唤醒只在下一拍生效，不打断 1 秒节拍：去抖按"轮"计数，
+		// 节拍被事件压缩会让 10 轮退出保护提前失效。
+		select {
+		case <-chargeKick:
+			kicked = true
+		default:
+		}
 		// 每拍只读 4 个状态量；整页采集按需 + 30 秒对账。
 		p := readChargeProbe(c)
 		b.applyChargeProbe(p, c.lg)
@@ -39,8 +46,6 @@ func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
-		case <-chargeKick:
-			kicked = true
 		case <-time.After(chgPollMS * time.Millisecond):
 		}
 	}
@@ -224,13 +229,21 @@ func (b *box) pollChargePage(c *busCtx, on bool) {
 		}
 		// 会话峰值：新会话（刚插枪开始充）清零，充电中持续跟踪；
 		// 不在充电时保留上一轮的峰值与结论，让"充电完成"页还能显示桩类型。
+		// prevOn 取上一次整页采集的结论，不能用 b.s.chg.on：轻探针每拍都会更新它，
+		// 用它判断新会话永远进不去，峰值与时长不会清零。
 		switch {
-		case ci.on && !prev.on:
+		case ci.on && !b.chgPrevOn:
 			ci.maxPower, ci.maxCur, ci.maxVolt = 0, 0, 0
 			ci.sessSec = 0
+			b.chgSessStart = time.Now()
 		case ci.on:
+			if b.chgSessStart.IsZero() {
+				b.chgSessStart = time.Now()
+			}
 			ci.maxPower, ci.maxCur, ci.maxVolt = prev.maxPower, prev.maxCur, prev.maxVolt
-			ci.sessSec = prev.sessSec + 1
+			// 按真实经过时间累计：整页采集是 30 秒一次，按轮次算会把
+			// 120 秒的交流桩判定拖到 1 小时。
+			ci.sessSec = int(time.Since(b.chgSessStart).Seconds())
 		default:
 			ci.maxPower, ci.maxCur, ci.maxVolt = prev.maxPower, prev.maxCur, prev.maxVolt
 			ci.sessSec = prev.sessSec
@@ -260,8 +273,10 @@ func (b *box) pollChargePage(c *busCtx, on bool) {
 			ci.maxPower, ci.maxCur, ci.maxVolt = 0, 0, 0
 			ci.pile = pileUnknown
 			ci.warns = nil
+			b.chgSessStart = time.Time{}
 		}
 		b.s.chg = ci
+		b.chgPrevOn = ci.on
 	}
 	pageOn := b.cfg.Features.ChargePage || b.cfg.Features.ChargeDebug
 	b.mu.Unlock()

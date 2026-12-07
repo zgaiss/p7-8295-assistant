@@ -54,4 +54,11 @@ type box struct {
 	// chargeOnNow 的上一拍结论：盲读（两条关键输入都读不到）时沿用它。
 	// 只由充电采集 goroutine 读写，不再回读 b.s.chg.on，避免和渲染循环抢锁。
 	chgOnLast bool
+
+	// 上一次「整页采集」的 on 结论：会话峰值/时长的清零靠它判断新会话。
+	// 不能用 b.s.chg.on——轻探针每拍都会更新它，用它判断新会话永远不成立。
+	chgPrevOn bool
+
+	// 本次充电会话的起点：sessSec 按真实经过时间算，不按采样轮次算。
+	chgSessStart time.Time
 }
