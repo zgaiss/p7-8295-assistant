@@ -13,6 +13,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"runtime/debug"
@@ -74,22 +75,23 @@ func (b *box) pollScreenNight(fb *fbDev) (bool, int) {
 
 // ---------- 充电让出 ----------
 
-// pollCharge 读一次充电相关属性，推进去抖状态机并落日志。
-// 由独立 goroutine 每秒调一次：这几条 DBus 调用在总线卡住时可能阻塞十几秒，
-// 不能放进 20fps 的渲染循环。
-func (b *box) pollCharge(c *busCtx) {
-	p := readChargeProbe(c)
+// applyChargeProbe 用一次采样推进"充电让出"状态机并落日志。
+//
+// 采样由 collectChargeLoop 统一做：同一次探针既喂让出状态机，也喂充电页状态机，
+// 不再各自读一遍 mcu/gun/cur。总线卡住时读调用可能阻塞十几秒，所以仍放在
+// 独立 goroutine，不放进 20fps 渲染循环。
+func (b *box) applyChargeProbe(p chargeProbe, lg *log.Logger) {
 	b.mu.Lock()
 	hold, first, prevHold := b.chgS.apply(p)
 	b.mu.Unlock()
 
 	switch {
 	case first:
-		c.lg.Printf("充电探测: %s → %s", p, chgWord(hold))
+		lg.Printf("充电探测: %s → %s", p, chgWord(hold))
 	case hold && !prevHold:
-		c.lg.Printf("充电让出: 检测到充电（%s），停止绘制，原厂充电页露出", p)
+		lg.Printf("充电让出: 检测到充电（%s），停止绘制，原厂充电页露出", p)
 	case !hold && prevHold:
-		c.lg.Printf("充电让出: 充电结束（%s），恢复绘制", p)
+		lg.Printf("充电让出: 充电结束（%s），恢复绘制", p)
 	}
 }
 
@@ -104,18 +106,6 @@ func (b *box) chargeRaw() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.chgS.raw()
-}
-
-// pollChargeLoop 充电判定采集线程：1 秒一次，与快/慢通道解耦
-func pollChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
-	for {
-		b.pollCharge(c)
-		select {
-		case <-stop:
-			return
-		case <-time.After(chargePollMS * time.Millisecond):
-		}
-	}
 }
 
 func (b *box) snap() snapshot {
@@ -423,7 +413,6 @@ func daemonMain() {
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
 	go watchPopup(c, b, stopc)
-	go pollChargeLoop(c, b, stopc)
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
 	go dumpBusProps(c, lg, false)
@@ -451,6 +440,11 @@ func daemonMain() {
 				applySignal(&b.s, sig, b.cfg.BSDSrc == "bus")
 				b.mu.Unlock()
 				b.popupSignal(sig, time.Now())
+				// 充电状态类属性变化 → 叫醒采集循环立即跑一拍，
+				// 插枪/开充/充满不必等 1 秒节拍。
+				if sigChargeState(sig) {
+					kickCharge()
+				}
 			case <-time.After(5 * time.Second):
 			}
 		}

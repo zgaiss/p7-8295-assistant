@@ -25,7 +25,6 @@ import (
 
 const (
 	// 充电判定的标定值（两条状态量）
-	chargeMcuOn   = 2 // host-mcu-charging-state：2=充电中
 	chargeGunOn   = 2 // host-vcu-charge-gun-status：2=充电中
 	chargeCurMinA = 0.5
 
@@ -51,19 +50,21 @@ type chargeProbe struct {
 	okCur        bool
 }
 
-// charging 任一已标定信号命中即视为充电中。
-// cur 只在两条状态量都读不到时才参与，避免行驶中电流量（若有）误触发。
+// chargeRaw 本次采样是否"在充电"。
+//
+// 规则只有一份：MCU 状态（1/2=充电中）或枪状态（2=充电中）任一命中即为充电中；
+// 电流只在两条状态量都读不到时兜底，避免行驶中的电流量（若有）误触发。
+// 充电让出与充电页共用本函数——之前两处各写一套（一处只认 mcu=2、一处认 1/2），
+// 会出现"页面接管了、让出没触发"的不一致。
+func chargeRaw(mcu int32, okMcu bool, gun int32, okGun bool, cur float64, okCur bool) bool {
+	return (okMcu && (mcu == mcuChargingA || mcu == mcuChargingB)) ||
+		(okGun && gun == chargeGunOn) ||
+		(!okMcu && !okGun && okCur && cur >= chargeCurMinA)
+}
+
+// charging 任一已标定信号命中即视为充电中（见 chargeRaw）。
 func (p chargeProbe) charging() bool {
-	if p.okMcu && p.mcu == chargeMcuOn {
-		return true
-	}
-	if p.okGun && p.gun == chargeGunOn {
-		return true
-	}
-	if !p.okMcu && !p.okGun && p.okCur && p.cur >= chargeCurMinA {
-		return true
-	}
-	return false
+	return chargeRaw(p.mcu, p.okMcu, p.gun, p.okGun, p.cur, p.okCur)
 }
 
 // String 原始读数，形如 mcu=0 gun=0 st=15 cur=0.0；读不到的显示 ?

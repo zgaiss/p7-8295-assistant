@@ -9,17 +9,88 @@ package main
 import "time"
 
 func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
+	var lightN, fullN int
+	statAt := time.Now()
 	for {
-		b.pollChargePage(c)
+		// 每拍只读 4 个状态量；需要整页数据时才做约 30 次读取。
+		p := readChargeProbe(c)
+		b.applyChargeProbe(p, c.lg)
+		lightN++
+		if needFull, on := b.pollChargeLight(p); needFull {
+			b.pollChargePage(c, on)
+			fullN++
+		}
+		if d := time.Since(statAt); d >= 60*time.Second {
+			c.lg.Printf("充电采样: 近 %ds 轻探针 %d 次、整页 %d 次", int(d/time.Second), lightN, fullN)
+			lightN, fullN, statAt = 0, 0, time.Now()
+		}
 		select {
 		case <-stop:
 			return
+		case <-chargeKick:
 		case <-time.After(chgPollMS * time.Millisecond):
 		}
 	}
 }
 
-func (b *box) pollChargePage(c *busCtx) {
+// chargeKick 事件唤醒：信号线程发现充电状态属性变化时发一个记号（多次合并成一拍），
+// 采集循环不等 1 秒节拍、立刻跑一拍。
+var chargeKick = make(chan struct{}, 1)
+
+func kickCharge() {
+	select {
+	case chargeKick <- struct{}{}:
+	default:
+	}
+}
+
+// chargeOnNow 推进"充电页要不要接管"的非对称去抖（进 2 轮、出 10 轮）。
+//
+// 两条关键输入都读不到时：短时间保持上次结论（防 DBus 偶发超时误退视频），
+// 连续 chgBlindMax 轮仍读不到则保守判为未充电（防一次误判永久卡死）。
+// 结论存在 box 上，不再回读 b.s.chg.on，与渲染循环解耦。
+func (b *box) chargeOnNow(p chargeProbe) bool {
+	if !p.okCur && !p.okMcu {
+		b.chgBlind++
+		if b.chgBlind >= chgBlindMax {
+			b.chgOnLast = false
+			b.chgOnDeb.reset()
+		}
+		return b.chgOnLast
+	}
+	b.chgBlind = 0
+	b.chgOnLast = b.chgOnDeb.step(chargeRaw(p.mcu, p.okMcu, p.gun, p.okGun, p.cur, p.okCur), chgOnUpN, chgOnDownN)
+	return b.chgOnLast
+}
+
+// pollChargeLight 只读 4 个状态量的一拍：维持 on / 已插枪 / 完成判定并更新原始量。
+// 返回是否需要整页采集（约 30 次读取），以及本拍的 on 结论。
+func (b *box) pollChargeLight(p chargeProbe) (needFull, on bool) {
+	on = b.chargeOnNow(p)
+	plugged := p.okGun && p.gun >= gunPlugged
+	done := p.okMcu && p.mcu == mcuDone
+	b.mu.Lock()
+	ch := &b.s.chg
+	if p.okMcu {
+		ch.mcu = int(p.mcu)
+	}
+	if p.okGun {
+		ch.gun = int(p.gun)
+	}
+	if p.okSt {
+		ch.state = int(p.st)
+	}
+	ch.on = on
+	active := ch.pageOn
+	if !on && !active && !plugged && !done {
+		// 确定空闲：清掉可能残留的接管标记，避免视频模式退不出去
+		ch.pageOn = false
+	}
+	b.mu.Unlock()
+	return on || active || plugged || done, on
+}
+
+func (b *box) pollChargePage(c *busCtx, on bool) {
 	var ci chargeInfo
 	mcu, okMcu := c.getI("get_host_mcu_charging_state")
 	gun, okGun := c.getI("get_host_vcu_charge_gun_status")
@@ -74,35 +145,9 @@ func (b *box) pollChargePage(c *busCtx) {
 	if okDur && dur >= 0 && dur < 10000 {
 		ci.durMin = int(dur)
 	}
-	// 充电中判定走非对称去抖（进快出慢），避免 DBus 偶发超时把 chg.on 读成 false
-	// 而误退视频模式——那会带来约 6 秒渲染阻塞 + 一次黑闪（Issue #7 主因）。
-	// 电流数组读不到视为不可信；桩状态读不到时看电流；两者都读不到时保持上次值。
-	prevOn := b.s.chg.on
-	curOK := okCur && len(cur) > 0
-	switch {
-	case !curOK && !okMcu:
-		// 两条关键输入都读不到。前 chgBlindMax 轮保持上次结论，避免 DBus 偶发
-		// 超时直接打断视频；但超过上限必须保守判为未充电，否则一次误判之后
-		// 永远保持 true，视频模式退不出来（2026-11-19 实车复现）。
-		b.chgBlind++
-		if b.chgBlind >= chgBlindMax {
-			ci.on = false
-			b.chgOnDeb.reset()
-		} else {
-			ci.on = prevOn
-		}
-	default:
-		b.chgBlind = 0
-		// 判定规则必须与 charge.go 的 chargeProbe.charging() 完全一致：
-		// MCU 状态 / 枪状态任一命中即为充电中；**电流只在两者都读不到时才兜底**。
-		// 之前这里让电流无条件参与，实测 get_host_echarge_cur 会返回 [0,100] 这类
-		// 带占位值的数组，取最大值后 cur=100 ≥ 阈值，于是在 mcu=0（明确未充电）时
-		// 被判成充电中，视频模式无故长开（2026-11-19 实车复现，见 chgraw.json）。
-		raw := (okMcu && (mcu == mcuChargingA || mcu == mcuChargingB)) ||
-			(okGun && gun == chargeGunOn) ||
-			(!okMcu && !okGun && curOK && ci.cur >= chgCurMinA)
-		ci.on = b.chgOnDeb.step(raw, chgOnUpN, chgOnDownN)
-	}
+	// on 由本拍的轻探针统一判定（chargeOnNow）。这里只落结果——
+	// 让出与充电页共用同一条规则，避免两处各写一套。
+	ci.on = on
 	ci.ok = okMcu || okGun || okSt
 
 	// 车辆侧判断量（属性名来自 dbus_props.txt 的内省结果，不是猜的）
