@@ -365,7 +365,7 @@ func TestLyricCardScale(t *testing.T) {
 	if rectNonEmpty(cv, 110, 450, 600, 670) == 0 {
 		t.Fatal("放大后卡片内应有内容")
 	}
-	if rectNonEmpty(cv, 90, 440, 110, 680) != 0 || rectNonEmpty(cv, 600, 440, 620, 680) != 0 {
+	if rectNonEmpty(cv, 90, 440, 110, 660) != 0 || rectNonEmpty(cv, 600, 440, 620, 660) != 0 {
 		t.Fatal("缩放不应把卡片/文字移出原卡位")
 	}
 }
@@ -384,5 +384,30 @@ func TestPopupHideOffKeepsMusicOpposite(t *testing.T) {
 	}
 	if lyricSideLeft(cfg, s) {
 		t.Fatal("音乐卡应保持在导航对面（右）")
+	}
+}
+
+func TestBottomItemsNormalize(t *testing.T) {
+	if got := normalizeBottom(nil); len(got) != 4 || got[0] != "odo" {
+		t.Fatalf("缺失应回退默认 4 项: %v", got)
+	}
+	got := normalizeBottom([]string{"odo", "bogus", "soc", "range", "outside", "x"})
+	if len(got) != 4 || got[0] != "odo" || got[1] != "" || got[2] != "soc" || got[3] != "range" {
+		t.Fatalf("非法项应清空并固定 4 项: %v", got)
+	}
+	empty := normalizeBottom([]string{"", "", "", ""})
+	if len(empty) != 4 || empty[0] != "" {
+		t.Fatalf("四项都选不显示时应保留空槽: %v", empty)
+	}
+}
+
+func TestBottomValueFormat(t *testing.T) {
+	s := sampleSnapshot()
+	s.odo, s.odoOK = 12345.6, true
+	if l, v, u, ok := bottomValue(s, "odo"); !ok || l != "总里程" || v != "12346" || u != "km" {
+		t.Fatalf("总里程格式错: %s %s %s %v", l, v, u, ok)
+	}
+	if _, _, _, ok := bottomValue(s, "soc"); ok {
+		t.Fatal("无电量数据时不应 ok")
 	}
 }

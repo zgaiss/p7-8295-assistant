@@ -411,7 +411,10 @@ public class PushService extends Service {
                 Float volt = null;
                 float[] tp = null;
                 Float cabin = null;
+                Float odo = null, soc = null, range = null, outside = null;
                 Integer bsdL = null, bsdR = null;
+                // 底部 4 项如果选了总里程/电量/续航/车外温度，先向常驻代理要一次快照。
+                if (bottomNeedsProbe(prefs.bottomItems)) CarProbe.poll(PushService.this);
                 // skipAdb 时直接用缓存值（歌词换行快速推送）；否则走 adb 轮询。
                 // 电压、导航、高精度胎压、车内温度 任一项开启才需要连本地 adb。
                 if (skipAdb) {
@@ -494,8 +497,19 @@ public class PushService extends Service {
                         bsdR = lastGoodBsd[1];
                     }
                 }
+                if (CarProbe.fresh()) {
+                    float v = CarProbe.odo();
+                    if (!Float.isNaN(v) && v > 0) odo = v;
+                    v = CarProbe.soc();
+                    if (!Float.isNaN(v) && v >= 0 && v <= 100) soc = v;
+                    v = CarProbe.rangeKm();
+                    if (!Float.isNaN(v) && v > 0) range = v;
+                    v = CarProbe.outside();
+                    if (!Float.isNaN(v) && v > -60 && v < 100) outside = v;
+                }
                 final Float fvolt = volt;
                 final Float fcabin = cabin;
+                final Float fodo = odo, fsoc = soc, frange = range, foutside = outside;
                 final Integer fbsdL = bsdL, fbsdR = bsdR;
 
                 // 导航取数优先用日志通道（有真实剩余里程/时间），退回到通知栏解析
@@ -537,6 +551,18 @@ public class PushService extends Service {
                 }
                 if (fcabin != null) {
                     js.append(",\"cabin\":").append(String.format(java.util.Locale.ROOT, "%.1f", fcabin));
+                }
+                if (fodo != null) {
+                    js.append(",\"odo\":").append(String.format(java.util.Locale.ROOT, "%.1f", fodo));
+                }
+                if (fsoc != null) {
+                    js.append(",\"soc\":").append(String.format(java.util.Locale.ROOT, "%.0f", fsoc));
+                }
+                if (frange != null) {
+                    js.append(",\"range\":").append(String.format(java.util.Locale.ROOT, "%.0f", frange));
+                }
+                if (foutside != null) {
+                    js.append(",\"outside\":").append(String.format(java.util.Locale.ROOT, "%.0f", foutside));
                 }
                 if (fbsdL != null) {
                     js.append(",\"bsd\":[").append(fbsdL).append(',').append(fbsdR).append(']');
@@ -605,6 +631,14 @@ public class PushService extends Service {
                 }
             }
         }).start();
+    }
+
+    private static boolean bottomNeedsProbe(String[] items) {
+        if (items == null) return false;
+        for (String it : items) {
+            if ("odo".equals(it) || "soc".equals(it) || "range".equals(it) || "outside".equals(it)) return true;
+        }
+        return false;
     }
 
     private String deployHost = "";

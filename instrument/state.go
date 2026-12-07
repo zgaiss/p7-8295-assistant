@@ -112,6 +112,8 @@ type snapshot struct {
 
 	tripKm, tripMin, tripAvg, tripKwh float64
 	tripOK                            bool
+	odo, soc, rangeKm, outside        float64
+	odoOK, socOK, rangeOK, outsideOK  bool
 	avgOK                             bool
 
 	bsdL, bsdR bool
