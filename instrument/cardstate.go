@@ -67,44 +67,46 @@ func (c oemCards) raw() (int, int) {
 	return c.L, c.R
 }
 
-// mapSide 地图卡在哪侧。只有恰好一侧是 0 才确定；两边都是 0 时无法区分。
-func (c oemCards) mapSide() (left bool, ok bool) {
+// cardSide 某类卡在哪侧。只有恰好一侧是该类型才算选中；
+// 两侧同类型时用配置侧做 tie-break；两侧都不是则 ok=false。
+// 这里不再做“另一张卡对面”的推断：没选中就隐藏，避免切到车况/能耗时残留。
+func (c oemCards) cardSide(typ int, tieLeft bool) (left bool, ok bool) {
 	if !c.known() {
 		return false, false
 	}
 	switch {
-	case c.L == cardNav && c.R != cardNav:
+	case c.L == typ && c.R == typ:
+		return tieLeft, true
+	case c.L == typ:
 		return true, true
-	case c.R == cardNav && c.L != cardNav:
+	case c.R == typ:
 		return false, true
 	}
 	return false, false
 }
 
-// musicSide 音乐卡在哪侧；规则同 mapSide。
-func (c oemCards) musicSide() (left bool, ok bool) {
-	if !c.known() {
-		return false, false
-	}
-	switch {
-	case c.L == cardMusic && c.R != cardMusic:
-		return true, true
-	case c.R == cardMusic && c.L != cardMusic:
-		return false, true
-	}
-	return false, false
+func (c oemCards) navSide(cfg Config) (left bool, ok bool) {
+	return c.cardSide(cardNav, cfg.NavLeft)
 }
 
-// navSideLeft 助手导航卡实际侧别：跟原厂地图；没有地图时放音乐对面；
-// 两边都读不到/都不是 0/1 时回退到配置，不猜。
-func navSideLeft(cfg Config, s snapshot) bool {
-	if left, ok := s.cards.mapSide(); ok {
-		return left
-	}
-	if left, ok := s.cards.musicSide(); ok {
-		return !left
-	}
-	return cfg.NavLeft
+func (c oemCards) musicSide(cfg Config) (left bool, ok bool) {
+	return c.cardSide(cardMusic, cfg.lyricLeft())
+}
+
+// navSideLeft 助手导航卡实际侧别。只有原厂确实选中地图(0)时才返回 ok=true；
+// 读不到、选中车况/能耗/里程、或两侧都不是地图时都不显示导航卡。
+func navSideLeft(cfg Config, s snapshot) (left bool, ok bool) {
+	return s.cards.navSide(cfg)
+}
+
+func navCardSelected(cfg Config, s snapshot) bool {
+	_, ok := navSideLeft(cfg, s)
+	return ok
+}
+
+func musicCardSelected(cfg Config, s snapshot) bool {
+	_, ok := s.cards.musicSide(cfg)
+	return ok
 }
 
 func (c oemCards) ageMs(now time.Time) int64 {

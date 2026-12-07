@@ -201,8 +201,8 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.popupHide() {
 		hideL, hideR = s.pop.L, s.pop.R
 	}
-	navLeft := navSideLeft(cfg, s)
-	if !(navLeft && hideL) && !(!navLeft && hideR) {
+	navLeft, navOK := navSideLeft(cfg, s)
+	if navOK && !(navLeft && hideL) && !(!navLeft && hideR) {
 		drawn.nav = paintNav(cv, cfg, s, night, applyT)
 	}
 	paintTrafficLight(cv, cfg, s, park, night, applyT)
@@ -210,7 +210,17 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	// 音乐卡模式自动左右；旧模式按拖动位置。两种模式都用同一个判侧函数，
 	// 保证"卡在左、右侧弹窗却把它收了"不会发生。
 	hideLyric := false
-	if cfg.Features.lyricCard() || !cfg.Features.LyricBottom {
+	switch {
+	case cfg.Features.lyricCard():
+		// 严格门控：原厂没选中音乐卡就整卡隐藏，不按导航/配置侧补位。
+		if !musicCardSelected(cfg, s) {
+			hideLyric = true
+		} else if lyricSideLeft(cfg, s) {
+			hideLyric = hideL
+		} else {
+			hideLyric = hideR
+		}
+	case !cfg.Features.LyricBottom:
 		if lyricSideLeft(cfg, s) {
 			hideLyric = hideL
 		} else {
@@ -468,7 +478,11 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 			w    bool
 		}{"m", false})
 	}
-	nx1, nx2 := navCardXs(navSideLeft(cfg, s))
+	navLeft, navOK := navSideLeft(cfg, s)
+	if !navOK {
+		return false
+	}
+	nx1, nx2 := navCardXs(navLeft)
 	x, y := applyT(nx1, navCardY)
 	drawCard(cv, x, y, "剩余里程 / 时间", segs, fill, border, label, value, unit)
 
@@ -775,7 +789,11 @@ func navCardVisible(cfg Config, s snapshot) bool {
 	if !cfg.Features.Nav || !s.navOK {
 		return false
 	}
-	if navSideLeft(cfg, s) {
+	left, ok := navSideLeft(cfg, s)
+	if !ok {
+		return false
+	}
+	if left {
 		return !s.pop.L
 	}
 	return !s.pop.R
@@ -783,8 +801,9 @@ func navCardVisible(cfg Config, s snapshot) bool {
 
 // lyricSideLeft 歌词/音乐卡实际放在哪一侧。
 //
-//   - 音乐卡模式（默认）：导航卡在画时自动放到导航对面；导航不在画时用「音乐卡默认左/右」。
-//   - 旧版模式：沿用拖动位置判侧。
+//   - 音乐卡模式（默认）：严格跟原厂音乐卡侧；没选中音乐卡时该值只用于旧状态/避让，
+//     paintLyric 会整卡隐藏，不会按导航对面或配置侧补位。
+//   - 旧版模式：沿用拖动位置判侧，不受原厂卡片门控。
 //
 // 弹窗避让必须用同一个结果，否则会出现"卡在左、右侧弹窗却把它收了"。
 func lyricSideLeft(cfg Config, s snapshot) bool {
@@ -793,23 +812,22 @@ func lyricSideLeft(cfg Config, s snapshot) bool {
 	}
 	// 音乐卡优先跟原厂音乐卡；只有一侧选中音乐时，导航卡已经按“对面”摆，
 	// 这里仍做一次同侧冲突保护（例如原厂切卡中途两侧短暂同卡）。
-	if left, ok := s.cards.musicSide(); ok {
-		if navCardVisible(cfg, s) && left == navSideLeft(cfg, s) {
-			return !left
+	if left, ok := s.cards.musicSide(cfg); ok {
+		if navCardVisible(cfg, s) {
+			if nleft, nok := navSideLeft(cfg, s); nok && left == nleft {
+				return !left
+			}
 		}
 		return left
 	}
-	// 没有音乐卡但有地图卡：放到地图对面，避免压住原厂地图。
-	if left, ok := s.cards.mapSide(); ok {
-		return !left
-	}
-	if navCardVisible(cfg, s) {
-		return !navSideLeft(cfg, s)
-	}
+	// 没选中音乐卡时侧别只用于旧状态/避让计算；paintLyric 会整卡隐藏。
 	return cfg.lyricLeft()
 }
 
 func lyricSideName(cfg Config, s snapshot) string {
+	if cfg.Features.lyricCard() && !musicCardSelected(cfg, s) {
+		return "none"
+	}
 	if lyricSideLeft(cfg, s) {
 		return "left"
 	}
@@ -836,6 +854,10 @@ func (cv *canvas) fillMusicCardBg(x0, y0, x1, y1, r float64, fallback color.RGBA
 //	歌名·歌手放在卡片正上方一行（参考项目把它放在屏幕顶部，这里贴着卡片，避免
 //	和中间车模区域抢位置）。
 func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
+	// 双保险：没选中音乐卡绝不画，避免调用方漏门控时残留。
+	if !musicCardSelected(cfg, s) {
+		return
+	}
 	cur := strings.TrimSpace(s.lyric.cur)
 	next := strings.TrimSpace(s.lyric.next)
 	title := strings.TrimSpace(s.lyric.title)
@@ -1115,8 +1137,11 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 	if cur == "" && title == "" && artist == "" {
 		return false
 	}
-	// 音乐卡模式：底部左/右卡位，自动跟随导航对面。
+	// 音乐卡模式：底部左/右卡位，严格跟原厂音乐卡侧。
 	if cfg.Features.lyricCard() {
+		if !musicCardSelected(cfg, s) {
+			return false
+		}
 		if cfg.Features.LyricHideOnPause && !s.lyric.playing {
 			return false
 		}

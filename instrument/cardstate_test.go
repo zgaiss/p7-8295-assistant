@@ -39,37 +39,43 @@ func TestParseCardValue(t *testing.T) {
 	}
 }
 
-// 原厂左右卡映射：0=地图 1=音乐；助手导航卡跟地图，音乐卡跟音乐；
-// 只有一侧已知时另一侧放对面；未知时回退配置。
+// 原厂左右卡映射：0=地图 1=音乐；助手导航卡只在选中地图侧显示，
+// 音乐卡只在选中音乐侧显示；其他卡/读不到/同卡两侧都严格门控。
 func TestOEMCardSideMapping(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.NavLeft = false // 配置默认：导航在右
 	cfg.LyricLeft = boolPtr(true)
 
 	cases := []struct {
-		name      string
-		l, r      int
-		wantNav   bool // true=左
-		wantLyric bool // true=左
+		name          string
+		l, r          int
+		wantNav       bool
+		wantNavOK     bool
+		wantMusic     bool
+		wantMusicOK   bool
+		wantLyricSide string
 	}{
-		{"左音乐右地图", 1, 0, false, true},
-		{"左地图右音乐", 0, 1, true, false},
-		{"左地图右车况", 0, 2, true, false},
-		{"左车况右音乐", 2, 1, true, false},
-		{"左渲染右地图", 5, 0, false, true},
-		{"左右都是地图", 0, 0, false, true}, // 无法区分，回退配置
-		{"左右都是音乐", 1, 1, false, true}, // 无法区分，回退配置
-		{"都不是地图音乐", 2, 3, false, true},
-		{"单侧读不到", -1, 0, false, true},
+		{"左音乐右地图", 1, 0, false, true, true, true, "left"},
+		{"左地图右音乐", 0, 1, true, true, false, true, "right"},
+		{"左地图右车况", 0, 2, true, true, false, false, "none"},
+		{"左车况右音乐", 2, 1, false, false, false, true, "right"},
+		{"左渲染右地图", 5, 0, false, true, false, false, "none"},
+		{"左右都是地图", 0, 0, false, true, false, false, "none"}, // 地图两侧都有，按配置侧放导航
+		{"左右都是音乐", 1, 1, false, false, true, true, "left"},  // 音乐两侧都有，按配置侧放音乐
+		{"都不是地图音乐", 2, 3, false, false, false, false, "none"},
+		{"单侧读不到", -1, 0, false, false, false, false, "none"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := snapshot{cards: testCards(tc.l, tc.r)}
-			if got := navSideLeft(cfg, s); got != tc.wantNav {
-				t.Fatalf("navSideLeft = %v，want %v", got, tc.wantNav)
+			if got, ok := navSideLeft(cfg, s); got != tc.wantNav || ok != tc.wantNavOK {
+				t.Fatalf("navSideLeft = (%v,%v)，want (%v,%v)", got, ok, tc.wantNav, tc.wantNavOK)
 			}
-			if got := lyricSideLeft(cfg, s); got != tc.wantLyric {
-				t.Fatalf("lyricSideLeft = %v，want %v", got, tc.wantLyric)
+			if got, ok := s.cards.musicSide(cfg); got != tc.wantMusic || ok != tc.wantMusicOK {
+				t.Fatalf("musicSide = (%v,%v)，want (%v,%v)", got, ok, tc.wantMusic, tc.wantMusicOK)
+			}
+			if got := lyricSideName(cfg, s); got != tc.wantLyricSide {
+				t.Fatalf("lyricSideName = %q，want %q", got, tc.wantLyricSide)
 			}
 		})
 	}
@@ -84,7 +90,7 @@ func TestLyricSideAvoidsVisibleNav(t *testing.T) {
 		cards: testCards(0, 1), // 地图左、音乐右
 		navOK: true,
 	}
-	if !navSideLeft(cfg, s) {
+	if left, ok := navSideLeft(cfg, s); !ok || !left {
 		t.Fatal("导航卡应跟地图在左")
 	}
 	if lyricSideLeft(cfg, s) {
@@ -92,7 +98,7 @@ func TestLyricSideAvoidsVisibleNav(t *testing.T) {
 	}
 }
 
-// 读不到/越界时 status 必须标 unknown，实际侧别回退配置，不猜 0/1。
+// 读不到/越界时 status 必须标 unknown，导航/音乐都不显示，不拿配置侧补位。
 func TestOEMCardUnknownStatus(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.NavLeft = true
@@ -105,11 +111,14 @@ func TestOEMCardUnknownStatus(t *testing.T) {
 	if doc.CardL != cardUnknown || doc.CardR != cardUnknown {
 		t.Fatalf("未知原始值应为 -1: %+v", doc)
 	}
-	if !doc.NavLeft {
-		t.Fatalf("导航卡应回退配置到左: %+v", doc)
+	if doc.NavSelected || doc.MusicSelected {
+		t.Fatalf("未知时不应选中导航/音乐: %+v", doc)
 	}
-	if doc.LyricSide != "right" {
-		t.Fatalf("音乐卡应回退配置到右: %+v", doc)
+	if doc.NavShown || doc.LyricShown {
+		t.Fatalf("未知时不应绘制卡片: %+v", doc)
+	}
+	if doc.LyricSide != "none" {
+		t.Fatalf("未知时 lyricSide 应为 none: %+v", doc)
 	}
 
 	// 还没开始读的零值不能当成「两侧都选了地图 0」。
@@ -117,6 +126,9 @@ func TestOEMCardUnknownStatus(t *testing.T) {
 	doc = buildStatus(zero, cfg, true, false, "")
 	if doc.CardKnown || doc.CardL != cardUnknown || doc.CardR != cardUnknown {
 		t.Fatalf("零值应视为未知: %+v", doc)
+	}
+	if doc.NavSelected || doc.MusicSelected || doc.NavShown || doc.LyricShown {
+		t.Fatalf("零值不应显示卡片: %+v", doc)
 	}
 }
 
@@ -224,4 +236,99 @@ func TestSyncModeStringWakesOnClose(t *testing.T) {
 		t.Fatal("SyncMode 菜单关闭后应叫醒卡片读取")
 	}
 	drainCardWake()
+}
+
+// 原厂切到车况/能耗/里程等非导航音乐卡时：导航/音乐必须整卡消失，不能补位残留。
+func TestStrictHideWhenOtherCards(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.nav = navInfo{distM: 12800, timeS: 840, arrive: "09:10"}
+	s.lyricOK = true
+	s.lyric = lyricSample()
+	cfg := defaultConfig()
+	cfg.Features.LyricBg = false
+
+	// 左车况(2)/右能耗(3)：两张都不该出现。
+	s.cards = testCards(2, 3)
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc := buildStatus(s, cfg, true, false, "")
+	if doc.NavSelected || doc.MusicSelected || doc.NavShown || doc.LyricShown {
+		t.Fatalf("非导航/音乐卡时不应显示: %+v", doc)
+	}
+	if rectNonEmpty(cv, 106, 600, 610, 626) != 0 || rectNonEmpty(cv, 1311, 600, 1815, 626) != 0 {
+		t.Fatal("非导航/音乐卡时不应画导航卡")
+	}
+	if rectNonEmpty(cv, 110, 458, 600, 550) != 0 || rectNonEmpty(cv, 1310, 458, 1800, 550) != 0 {
+		t.Fatal("非导航/音乐卡时不应画音乐卡")
+	}
+
+	// 左车况(2)/右音乐(1)：音乐在右，导航不显示。
+	s.cards = testCards(2, 1)
+	cv = newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc = buildStatus(s, cfg, true, false, "")
+	if doc.NavSelected || doc.NavShown {
+		t.Fatalf("右音乐/左车况时导航不应显示: %+v", doc)
+	}
+	if !doc.MusicSelected || !doc.LyricShown || doc.LyricSide != "right" {
+		t.Fatalf("右音乐时音乐卡应在右: %+v", doc)
+	}
+	if rectNonEmpty(cv, 106, 600, 610, 626) != 0 {
+		t.Fatal("导航卡不应出现在左侧")
+	}
+
+	// 左地图(0)/右车况(2)：导航在左，音乐不显示。
+	s.cards = testCards(0, 2)
+	cv = newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc = buildStatus(s, cfg, true, false, "")
+	if !doc.NavSelected || !doc.NavShown || doc.NavLeft != true {
+		t.Fatalf("左地图时导航应在左: %+v", doc)
+	}
+	if doc.MusicSelected || doc.LyricShown {
+		t.Fatalf("右车况时音乐不应显示: %+v", doc)
+	}
+	if rectNonEmpty(cv, 110, 458, 600, 550) != 0 || rectNonEmpty(cv, 1310, 458, 1800, 550) != 0 {
+		t.Fatal("音乐卡不应出现")
+	}
+}
+
+// 切到非导航/音乐卡时，模拟守护进程的“清上一帧脏区 → 重画”，旧卡像素必须被清掉。
+func TestStrictSwitchClearsOldCardPixels(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.nav = navInfo{distM: 12800, timeS: 840, arrive: "09:10"}
+	s.lyricOK = true
+	s.lyric = lyricSample()
+	cfg := defaultConfig()
+	cfg.Features.LyricBg = false
+
+	// 先画 左地图/右音乐。
+	s.cards = testCards(0, 1)
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	if rectNonEmpty(cv, 106, 553, 610, 626) == 0 || rectNonEmpty(cv, 1310, 458, 1800, 590) == 0 {
+		t.Fatal("前置帧应画出导航/音乐卡")
+	}
+
+	// 模拟 daemon：清上一帧脏区再画左车况/右能耗。
+	prev := cv.dirty
+	cv.clearRect(prev)
+	cv.dirty = rect{}
+	s.cards = testCards(2, 3)
+	paintFrame(cv, cfg, s, true, 0, true)
+
+	if n := rectNonEmpty(cv, 106, 553, 610, 626); n != 0 {
+		t.Fatalf("左侧导航旧像素残留 %d", n)
+	}
+	if n := rectNonEmpty(cv, 1311, 553, 1815, 626); n != 0 {
+		t.Fatalf("右侧导航旧像素残留 %d", n)
+	}
+	if n := rectNonEmpty(cv, 110, 458, 600, 590); n != 0 {
+		t.Fatalf("左侧音乐旧像素残留 %d", n)
+	}
+	if n := rectNonEmpty(cv, 1310, 458, 1800, 590); n != 0 {
+		t.Fatalf("右侧音乐旧像素残留 %d", n)
+	}
 }

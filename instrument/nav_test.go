@@ -58,9 +58,9 @@ func TestPopupHidesNavByActualSide(t *testing.T) {
 		t.Fatal("右侧弹窗应收右侧导航")
 	}
 
-	// 导航切左侧：左侧弹窗收导航，右侧弹窗不影响。
+	// 原厂地图切到左侧：左侧弹窗收导航，右侧弹窗不影响。
 	cfgL := defaultConfig()
-	cfgL.NavLeft = true
+	s.cards = testCards(0, 1)
 	s.pop = popupGate{L: true}
 	cv = newCanvas()
 	paintFrame(cv, cfgL, s, true, 0, true)
@@ -138,25 +138,22 @@ func TestPopupHideSwitchOff(t *testing.T) {
 }
 
 func TestMusicCardAutoSide(t *testing.T) {
-	s := sampleSnapshot()
-	s.navOK = true
-	if !lyricSideLeft(defaultConfig(), s) {
-		t.Fatal("导航在右时音乐卡应在左（对面）")
+	s := sampleSnapshot() // 默认原厂左音乐/右地图
+	if !musicCardSelected(defaultConfig(), s) || !lyricSideLeft(defaultConfig(), s) {
+		t.Fatal("左音乐时应显示音乐卡并在左")
 	}
-	c := defaultConfig()
-	c.NavLeft = true
-	if lyricSideLeft(c, s) {
-		t.Fatal("导航在左时音乐卡应在右（对面）")
+	// 原厂左地图/右音乐：音乐卡跟着到右。
+	s.cards = testCards(0, 1)
+	if !musicCardSelected(defaultConfig(), s) || lyricSideLeft(defaultConfig(), s) {
+		t.Fatal("右音乐时音乐卡应在右")
 	}
-	s.navOK = false
-	c = defaultConfig()
-	c.LyricLeft = boolPtr(false)
-	if lyricSideLeft(c, s) {
-		t.Fatal("导航不显示时应回默认右侧")
+	// 原厂没有选音乐：整卡不显示，侧别不再由导航/配置推断。
+	s.cards = testCards(2, 0)
+	if musicCardSelected(defaultConfig(), s) {
+		t.Fatal("没选音乐卡时不应显示音乐卡")
 	}
-	c.LyricLeft = boolPtr(true)
-	if !lyricSideLeft(c, s) {
-		t.Fatal("导航不显示时应回默认左侧")
+	if lyricSideName(defaultConfig(), s) != "none" {
+		t.Fatalf("没选音乐卡时 lyricSide 应为 none，got %q", lyricSideName(defaultConfig(), s))
 	}
 }
 
@@ -177,9 +174,9 @@ func TestMusicCardRenderingAndPopup(t *testing.T) {
 		t.Fatal("导航在右时右侧不应有音乐卡")
 	}
 
-	// 导航在左 → 音乐卡自动到右。
+	// 原厂左地图/右音乐 → 音乐卡到右。
+	s.cards = testCards(0, 1)
 	c := defaultConfig()
-	c.NavLeft = true
 	cv = newCanvas()
 	paintFrame(cv, c, s, true, 0, true)
 	if rectNonEmpty(cv, 1310, 460, 1800, 550) == 0 {

@@ -127,9 +127,9 @@ type Config struct {
 	LyricPos LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
 	Ext      ExtCfg      `json:"ext"`
 	Link     LinkCfg     `json:"link"` // 运行态长连接（车机 → 仪表）
-	// NavLeft 导航两张卡放左侧（默认右侧）。整组镜像，弹窗避让跟着实际侧别走。
+	// NavLeft 只用于「原厂两侧都选中地图(0)」时的平局选择；平时导航卡严格跟原厂地图侧。
 	NavLeft bool `json:"navLeft"`
-	// LyricLeft 音乐卡默认放左侧（导航不显示时生效；导航显示时自动放对面）。
+	// LyricLeft 只用于「原厂两侧都选中音乐(1)」时的平局选择；没选中音乐卡时整卡隐藏。
 	// 指针区分「旧配置缺字段」和「明确放右侧」：缺失按左。
 	LyricLeft *bool `json:"lyricLeft"`
 	ShowClock bool  `json:"showClock"` // 预留：左下角时钟
@@ -499,13 +499,16 @@ type statusDoc struct {
 	CardAgeMs int64 `json:"cardAgeMs"`
 	// NavShown / LyricShown 是本帧实际画出来的状态（不是配置）：想确认
 	// 「仪表到底显示了导航卡/音乐卡，还是只显示了其中一张」直接看这两个。
-	NavShown    bool   `json:"navShown"`
-	LyricShown  bool   `json:"lyricShown"`
-	LyricLeft   bool   `json:"lyricLeft"`
-	LyricScroll bool   `json:"lyricScroll"`
-	LyricCard   bool   `json:"lyricCard"`
-	LyricSide   string `json:"lyricSide"`
-	Log         string `json:"log"`
+	NavShown bool `json:"navShown"`
+	// 原厂当前是否真的选中了导航(0)/音乐(1)；false 时对应卡片整卡不画。
+	NavSelected   bool   `json:"navSelected"`
+	MusicSelected bool   `json:"musicSelected"`
+	LyricShown    bool   `json:"lyricShown"`
+	LyricLeft     bool   `json:"lyricLeft"`
+	LyricScroll   bool   `json:"lyricScroll"`
+	LyricCard     bool   `json:"lyricCard"`
+	LyricSide     string `json:"lyricSide"`
+	Log           string `json:"log"`
 }
 
 // buildStatus 组装 status.json 内容。
@@ -518,6 +521,7 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		mode = "drive"
 	}
 	cardL, cardR := s.cards.raw()
+	navLeft, navSelected := navSideLeft(cfg, s)
 	doc := statusDoc{
 		TS:         time.Now().UnixMilli(),
 		PID:        os.Getpid(),
@@ -560,7 +564,9 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		ExtAgeMs:      s.extAgeMs,
 		Charging:      charging,
 		Chg:           chgRaw,
-		NavLeft:       navSideLeft(cfg, s),
+		NavLeft:       navLeft,
+		NavSelected:   navSelected,
+		MusicSelected: musicCardSelected(cfg, s),
 		CardL:         cardL,
 		CardR:         cardR,
 		CardKnown:     s.cards.known(),
