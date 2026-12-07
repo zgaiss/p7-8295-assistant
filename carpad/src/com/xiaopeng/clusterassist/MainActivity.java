@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
     private ScrollView pageConn, pageDisp, pageLyric, pageDebug, pageChg;
     private LinearLayout pageLog;
     private LyricPositionMap lyricMap;
-    private TextView tvLyricPos, tvLyricPosState, tvLyricScale, tvTlDiag;
+    private TextView tvLyricPos, tvLyricPosState, tvLyricScale, tvLyricCardScale, tvTlDiag;
     /** 「恢复默认位置」按钮：锁定歌词位置时置灰，避免绕过锁定 */
     private TextView btnLyricReset;
     private TextView btnStart, btnStop;
@@ -637,9 +637,40 @@ public class MainActivity extends Activity {
                 prefs.lyricCard,
                 new Setter() { @Override public void set(boolean v) { prefs.lyricCard = v; } }));
         p.addView(toggle("音乐卡默认左侧", "",
-                "只在导航卡不显示、且「底部音乐卡」打开时生效；导航卡显示时自动放导航对面。",
+                "只在两侧都选中音乐卡时做平局选择；其他情况严格跟原厂音乐卡侧。",
                 prefs.lyricLeft,
                 new Setter() { @Override public void set(boolean v) { prefs.lyricLeft = v; } }));
+
+        // 音乐卡字体大小：80%~130%，只缩字号/行距，当前行基线和卡片位置不变。
+        p.addView(ui.group("音乐卡字体大小"));
+        tvLyricCardScale = ui.hint("");
+        p.addView(tvLyricCardScale);
+        SeekBar sbCardScale = new SeekBar(this);
+        sbCardScale.setMax(10);
+        sbCardScale.setProgress(cardScaleToProgress(prefs.lyricCardScale));
+        sbCardScale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
+                float k = progressToCardScale(prog);
+                prefs.lyricCardScale = k;
+                updateLyricCardScaleLabel(k);
+                if (fromUser) {
+                    prefs.save(MainActivity.this);
+                    schedulePush(260, false);
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { }
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                prefs.save(MainActivity.this);
+                schedulePush(120, false);
+                toast("音乐卡字体已设为 " + Math.round(prefs.lyricCardScale * 100) + "%");
+            }
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = ui.dp(4);
+        p.addView(sbCardScale, clp);
+        updateLyricCardScaleLabel(prefs.lyricCardScale);
+
         p.addView(toggle("歌词滚动", "默认开",
                 "左上角歌词改为三行滚动：上一行 / 当前行 / 下一行；前进一行时 220ms 上滑，当前行超宽时跑马灯。\n"
                         + "关掉恢复旧版静态布局（歌名 + 当前行 + 下一行预览，长句换行/截断）。底部歌词不受影响。",
@@ -890,6 +921,24 @@ public class MainActivity extends Activity {
             tvLyricPos.setText("当前位置：X = " + x + " px，Y = " + y + " px"
                     + "　（0,0 = 原左上角；当前 " + Math.round(k * 100) + "%，"
                     + "范围 X 0–" + mw + " / Y 0–" + mh + "）");
+        }
+    }
+
+    /** 底部音乐卡字体：0.8 ~ 1.3 映射到 0 ~ 10，步进 0.05 */
+    private static int cardScaleToProgress(float k) {
+        if (k <= 0) k = 1f;
+        int v = Math.round((k - 0.8f) / 0.05f);
+        return Math.max(0, Math.min(10, v));
+    }
+
+    private static float progressToCardScale(int prog) {
+        int p = Math.max(0, Math.min(10, prog));
+        return 0.8f + p * 0.05f;
+    }
+
+    private void updateLyricCardScaleLabel(float k) {
+        if (tvLyricCardScale != null) {
+            tvLyricCardScale.setText("当前：" + Math.round(k * 100) + "%（80%–130%，歌名/歌词/行距等比缩放；卡片位置不变）");
         }
     }
 

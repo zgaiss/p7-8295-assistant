@@ -334,3 +334,38 @@ func TestStrictSwitchClearsOldCardPixels(t *testing.T) {
 		t.Fatalf("右侧音乐旧像素残留 %d", n)
 	}
 }
+
+// 底部音乐卡字体缩放：0.8~1.3，缺失/越界回到 1；只缩字号，不影响卡片位置。
+func TestLyricCardScale(t *testing.T) {
+	cfg := defaultConfig()
+	if got := lyricCardScale(cfg); got != 1 {
+		t.Fatalf("默认缩放应为 1，got %v", got)
+	}
+	cfg.LyricCardScale = 1.3
+	if got := lyricCardScale(cfg); got != 1.3 {
+		t.Fatalf("1.3 应保留，got %v", got)
+	}
+	cfg.LyricCardScale = 0
+	if got := lyricCardScale(cfg); got != 1 {
+		t.Fatalf("缺失应回到 1，got %v", got)
+	}
+	cfg.LyricCardScale = 2
+	if got := lyricCardScale(cfg); got != 1.3 {
+		t.Fatalf("越界应钳到 1.3，got %v", got)
+	}
+
+	s := sampleSnapshot()
+	s.lyricOK = true
+	s.lyric = lyricSample()
+	cfg = defaultConfig()
+	cfg.LyricCardScale = 1.3
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	// 放大后卡片位置不变：卡外仍是空的，卡内有字。
+	if rectNonEmpty(cv, 110, 450, 600, 670) == 0 {
+		t.Fatal("放大后卡片内应有内容")
+	}
+	if rectNonEmpty(cv, 90, 440, 110, 680) != 0 || rectNonEmpty(cv, 600, 440, 620, 680) != 0 {
+		t.Fatal("缩放不应把卡片/文字移出原卡位")
+	}
+}

@@ -70,6 +70,8 @@ public class Prefs {
     public int lyricPosY = 0;
     /** 左上角歌词块整体缩放，1.0 = 原始；仪表端与预览都按这个比例算包围盒 */
     public float lyricScale = 1f;
+    /** 底部音乐卡字体等比缩放：0.8~1.3，1=默认；卡片位置不变 */
+    public float lyricCardScale = 1f;
     public int extTtl = 120000;
 
     // 仪表连接
@@ -131,6 +133,7 @@ public class Prefs {
         p.lyricPosX = sp.getInt("lyricPosX", 0);
         p.lyricPosY = sp.getInt("lyricPosY", 0);
         p.lyricScale = sp.getFloat("lyricScale", 1f);
+        p.lyricCardScale = sp.getFloat("lyricCardScale", 1f);
         p.extTtl = Math.max(120000, sp.getInt("extTtl", 120000));
         p.host = sp.getString("host", "172.20.1.40");
         p.port = sp.getInt("port", 2221);
@@ -184,6 +187,7 @@ public class Prefs {
         e.putInt("lyricPosX", lyricPosX);
         e.putInt("lyricPosY", lyricPosY);
         e.putFloat("lyricScale", lyricScale);
+        e.putFloat("lyricCardScale", lyricCardScale);
         e.putInt("extTtl", extTtl);
         e.putString("host", host);
         e.putInt("port", port);
@@ -204,6 +208,7 @@ public class Prefs {
         p.zoomSpeed = zoomSpeed; p.zoomMs = zoomMs; p.dayNight = dayNight;
         p.scale = scale; p.dx = dx; p.dy = dy;
         p.lyricPosX = lyricPosX; p.lyricPosY = lyricPosY; p.lyricScale = lyricScale;
+        p.lyricCardScale = lyricCardScale;
         p.extTtl = extTtl;
         p.host = host; p.port = port; p.user = user; p.pass = pass; p.bridge = bridge;
         p.linkPort = linkPort;
@@ -275,6 +280,7 @@ public class Prefs {
                 + "\"layout\":{\"dx\":" + dx + ",\"dy\":" + dy + ",\"scale\":" + fmt(scale) + "},"
                 + "\"lyricPos\":{\"dx\":" + lyricPosX + ",\"dy\":" + lyricPosY
                 + ",\"scale\":" + String.format(java.util.Locale.ROOT, "%.2f", lyricScale) + "},"
+                + "\"lyricCardScale\":" + String.format(java.util.Locale.ROOT, "%.2f", lyricCardScale) + ","
                 // 运行态长连接（ext 内存直达 + 状态回推）。enable 恒为 true：车机是否推数据
                 // 由「数据桥」总开关控制，这里只决定仪表是否监听 :9003。
                 + "\"link\":{\"enable\":true,\"port\":" + linkPort + "},"

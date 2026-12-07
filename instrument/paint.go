@@ -855,11 +855,27 @@ func (cv *canvas) fillMusicCardBg(x0, y0, x1, y1, r float64, fallback color.RGBA
 	}
 }
 
+// lyricCardScale 底部音乐卡字体缩放：0.8~1.3，1=默认；异常值按 1。
+// 只缩字号/行距，卡片位置和尺寸不变（当前行基线固定为 midY）。
+func lyricCardScale(cfg Config) float64 {
+	k := cfg.LyricCardScale
+	if k <= 0 {
+		return 1
+	}
+	if k < 0.8 {
+		return 0.8
+	}
+	if k > 1.3 {
+		return 1.3
+	}
+	return k
+}
+
 // paintMusicCard 底部音乐卡：歌名/歌手一行小字 + 三行歌词（或占位）。
 //
 // 版式对齐参考项目 P7ClusterAssist v1.2.294：
 //
-//	卡片 490×190，左 x110–600 / 右 x1310–1800，y470–660；
+//	卡片 490×220，左 x110–600 / 右 x1310–1800，y450–670（缩放后仍不裁字）；
 //	歌词三行基线 515 / 571 / 627（行距 56），当前行 42、上下行 34；
 //	歌名·歌手在屏幕顶部 y145，30px。
 func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
@@ -908,14 +924,20 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 	}
 
 	const (
-		pad     = 22.0
-		pitch   = 56.0  // 三行行距；卡片加高后用满纵向空间
-		baseY   = 515.0 // 三行窗口顶=上一行基线；当前行 571、下一行 627
-		titleY  = 145.0 // 歌名·歌手放屏幕顶部（见下）
-		titleFS = 30.0  // 歌名放大；放卡片正上方会压原厂播放条，仍放顶部
-		curFS   = 42.0  // 当前行放大
-		sideFS  = 34.0  // 上下行放大
+		pad       = 22.0
+		midY      = 571.0 // 当前行基线：缩放时锚定这里，整体位置不上下漂
+		basePitch = 56.0  // 1.0 倍时的三行行距
+		titleY    = 145.0 // 歌名·歌手放屏幕顶部（见下）
+		baseTitle = 30.0  // 1.0 倍歌名字号
+		baseCur   = 42.0  // 1.0 倍当前行字号
+		baseSide  = 34.0  // 1.0 倍上下行字号
 	)
+	k := lyricCardScale(cfg)
+	pitch := basePitch * k
+	baseY := midY - pitch // 上一行基线；当前行仍固定在 midY
+	titleFS := baseTitle * k
+	curFS := baseCur * k
+	sideFS := baseSide * k
 	maxW := musicCardW - 2*pad
 	cx := x0 + musicCardW/2
 

@@ -125,8 +125,10 @@ type Config struct {
 	DayNight string      `json:"dayNight"` // auto | day | night
 	Layout   LayoutCfg   `json:"layout"`
 	LyricPos LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
-	Ext      ExtCfg      `json:"ext"`
-	Link     LinkCfg     `json:"link"` // 运行态长连接（车机 → 仪表）
+	// LyricCardScale 底部音乐卡字体等比缩放（0.8~1.3，1=默认）；卡片位置/尺寸不变。
+	LyricCardScale float64 `json:"lyricCardScale"`
+	Ext            ExtCfg  `json:"ext"`
+	Link           LinkCfg `json:"link"` // 运行态长连接（车机 → 仪表）
 	// NavLeft 只用于「原厂两侧都选中地图(0)」时的平局选择；平时导航卡严格跟原厂地图侧。
 	NavLeft bool `json:"navLeft"`
 	// LyricLeft 只用于「原厂两侧都选中音乐(1)」时的平局选择；没选中音乐卡时整卡隐藏。
@@ -171,13 +173,14 @@ func defaultConfig() Config {
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
-		Zoom:      ZoomCfg{Speed: 60, Ms: 4000},
-		DayNight:  "auto",
-		Layout:    LayoutCfg{DX: 0, DY: 0, Scale: 1},
-		LyricPos:  LyricPosCfg{DX: 0, DY: 0},
-		Ext:       ExtCfg{TTLMs: 30000},
-		Link:      LinkCfg{Port: 9003},
-		LyricLeft: boolPtr(true),
+		Zoom:           ZoomCfg{Speed: 60, Ms: 4000},
+		DayNight:       "auto",
+		Layout:         LayoutCfg{DX: 0, DY: 0, Scale: 1},
+		LyricPos:       LyricPosCfg{DX: 0, DY: 0},
+		LyricCardScale: 1,
+		Ext:            ExtCfg{TTLMs: 30000},
+		Link:           LinkCfg{Port: 9003},
+		LyricLeft:      boolPtr(true),
 	}
 }
 
@@ -224,6 +227,14 @@ func (c *Config) normalize() {
 	// 歌词块整体缩放：0.6~1.8（0 或缺失视为 1，兼容旧配置）。
 	// 包围盒随缩放变化，边界必须按缩放后的尺寸算，否则放大后 DX 上限仍按 640 算，
 	// 块会有一截探出屏外。
+	// 底部音乐卡字体缩放：0.8~1.3；缺失/越界回到 1（与界面的 80%~130% 一致）。
+	if c.LyricCardScale <= 0 {
+		c.LyricCardScale = 1
+	} else if c.LyricCardScale < 0.8 {
+		c.LyricCardScale = 0.8
+	} else if c.LyricCardScale > 1.3 {
+		c.LyricCardScale = 1.3
+	}
 	if c.LyricPos.Scale <= 0 {
 		c.LyricPos.Scale = 1
 	} else if c.LyricPos.Scale < 0.6 {
