@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.22.15）
+# P7 仪表助手 · 源码（v2.22.16）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.15 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 167）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.16 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 168）。
 
 ---
 
@@ -271,12 +271,14 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     这些都在仪表端完成，车机只下发开关，不新增 adb logcat 流：
 
     - **弹窗避让**：`popup.go` 用 ECluster D-Bus 的 `host_icm_osdshow` / `host_icm_wheel_key` / `host_icm_sync_signal` /
-      `host_icm_bluetooth_phone` / `host_egear_n_remind` / `host_bcm_door` / `host_vcu_current_gearlev` /
+      `host_sws_rmute_button` / `host_icm_bluetooth_phone` / `host_egear_n_remind` / `host_bcm_door` / `host_vcu_current_gearlev` /
       `host_eradar_display_state` / `host_mcu_eautopilot_tips_id` / `host_mcu_eacc_cc_light` 判定左右侧；
       `popup_dbus.go` 订阅 PropertiesChanged，并每 500ms 轮询雷达/车门/档位/tips/ACC 灯兜底「只改值不发事件」的路径。
       事件窗口 2.5s（按键/OSD）、1.5s（切卡）、3.2s（ACC 灯 6→4）；车门/雷达/N 档/菜单/来电是锁存。
       **R 档纯倒车不隐藏、P 档不因开门/雷达隐藏**；总线 5s 无成功读数自动清锁存（fail-open）。
       按侧只收起同侧歌词卡/导航卡，胎压/底部数据行/红绿灯不参与。
+      画浮动卡前会再取一次弹窗状态，OSD/按键若刚好在画胎压/底部数据期间出现，本帧就避让；
+      静音键 `host_sws_rmute_button` 比 `host_icm_osdshow` 早约 30ms，先按右侧预避让。
     - **原厂卡片跟随**：仪表端直接读本机 `persist.hmi.left_card` / `persist.hmi.right_card`
       （`/usr/bin/getprop`，500ms 超时），按 0=地图、1=音乐、2=车况、3=能耗、4=里程 认卡位，
       5 是渲染态按未知处理。**严格门控**：只有原厂选中 0 才画导航卡、选中 1 才画音乐卡，

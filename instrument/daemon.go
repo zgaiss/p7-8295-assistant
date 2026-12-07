@@ -377,6 +377,7 @@ func daemonMain() {
 	cfg, cfgAt, _ := loadConfig(cfgPath)
 	b := &box{cfg: cfg, cfgAt: cfgAt}
 	b.pop = newPopupDetector()
+	livePopupGate = func() popupGate { return b.pop.gate(time.Now()) }
 	lg.Printf("配置: 全局=%v mask=%d 日夜=%s zoom=%.0fkmh/%.0fms", cfg.Enabled, cfg.mask(), cfg.DayNight, cfg.Zoom.Speed, cfg.Zoom.Ms)
 
 	// 长连接（HTTP，车机 → 仪表）：只承载运行态数据，和 bus/fb 初始化无关。

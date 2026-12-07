@@ -159,6 +159,11 @@ type drawnState struct {
 
 var drawn drawnState
 
+// livePopupGate 由 daemon 注入：在画浮动卡之前再取一次弹窗状态。
+// 胎压/底部数据画完可能已过几十毫秒，弹窗若刚好在这期间出现，用这份最新值
+// 本帧就能避让，而不必等下一帧。
+var livePopupGate func() popupGate
+
 func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, night bool) {
 	drawn = drawnState{} // 先按"都没画"算，后面哪张画成功就置位
 	// 充电页是"换页"而不是叠加：开启且正在充电时整屏接管，其余组件一概不画
@@ -193,6 +198,11 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	paintTPMS(cv, cfg, s, car, park, P, night)
 	paintBottom(cv, cfg, s, P, night, applyT)
 	paintBSD(cv, cfg, s, car, park)
+
+	// 画浮动卡前再刷新一次弹窗状态：OSD/按键事件可能刚好发生在上面这段绘制期间。
+	if livePopupGate != nil {
+		s.pop = livePopupGate()
+	}
 
 	// 原厂弹窗避让：OEM 浮层画在 fb1 之上，叠着我们的卡只会互相糊，所以按侧收起。
 	// 判定在仪表本地（见 popup.go），窗口过期自动恢复；只动两张浮动卡，

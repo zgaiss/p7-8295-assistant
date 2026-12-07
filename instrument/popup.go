@@ -99,6 +99,10 @@ func (p *popupDetector) observeProperty(name string, v any, now time.Time) {
 	switch {
 	case strings.Contains(n, "host_icm_osdshow") || strings.Contains(n, "host_icm_osd_show"):
 		p.osdAt = now
+	case strings.Contains(n, "host_sws_rmute_button"):
+		// 静音键实测比 ICM_OSDSHOW 早约 30ms（参考实现 21:06:28.885 → .917），
+		// 先按右侧 OSD 预避让，等 OSD 事件到了再续窗。
+		p.osdAt = now
 	case strings.Contains(n, "host_icm_wheel_key") || strings.Contains(n, "host_icm_wheelkey"):
 		if k, ok := wheelKeyOf(v); ok {
 			p.wheelKey(k, now)

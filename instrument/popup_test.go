@@ -222,3 +222,13 @@ func TestPopupDBusStructValues(t *testing.T) {
 		t.Fatalf("结构体 tips 未触发左侧: %+v", g)
 	}
 }
+
+// 静音键比 OSD 早约 30ms：单独到达时也先按右侧 OSD 预避让。
+func TestMuteButtonPreHidesRight(t *testing.T) {
+	p := newPopupDetector()
+	now := time.Now()
+	p.observeProperty("host_sws_rmute_button", int32(1), now)
+	if g := p.gate(now); !g.R || g.L {
+		t.Fatalf("静音键应先隐藏右侧: %+v", g)
+	}
+}
