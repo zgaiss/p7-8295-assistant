@@ -519,6 +519,7 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	if s.gearOK && s.gear != 4 {
 		mode = "drive"
 	}
+	cardL, cardR := s.cards.raw()
 	doc := statusDoc{
 		TS:         time.Now().UnixMilli(),
 		PID:        os.Getpid(),
@@ -562,8 +563,8 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Charging:      charging,
 		Chg:           chgRaw,
 		NavLeft:       navSideLeft(cfg, s),
-		CardL:         s.cards.L,
-		CardR:         s.cards.R,
+		CardL:         cardL,
+		CardR:         cardR,
 		CardKnown:     s.cards.known(),
 		CardAgeMs:     s.cards.ageMs(time.Now()),
 		NavShown:      drawn.nav && screenOn,

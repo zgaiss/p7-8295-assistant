@@ -48,7 +48,18 @@ type oemCards struct {
 	At   time.Time
 }
 
-func (c oemCards) known() bool { return c.L >= 0 && c.R >= 0 }
+func (c oemCards) known() bool {
+	// At 为零 = 还没读过；不能把零值当成「两侧都选了地图(0)」。
+	return !c.At.IsZero() && c.L >= 0 && c.R >= 0
+}
+
+// raw 给 status.json 用：没读过时输出 -1，而不是零值 0/0。
+func (c oemCards) raw() (int, int) {
+	if c.At.IsZero() {
+		return cardUnknown, cardUnknown
+	}
+	return c.L, c.R
+}
 
 // mapSide 地图卡在哪侧。只有恰好一侧是 0 才确定；两边都是 0 时无法区分。
 func (c oemCards) mapSide() (left bool, ok bool) {

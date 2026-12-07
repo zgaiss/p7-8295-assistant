@@ -15,6 +15,8 @@ func drainCardWake() {
 	}
 }
 
+func testCards(l, r int) oemCards { return oemCards{L: l, R: r, At: time.Now()} }
+
 func TestParseCardValue(t *testing.T) {
 	for _, tc := range []struct {
 		in   string
@@ -62,7 +64,7 @@ func TestOEMCardSideMapping(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := snapshot{cards: oemCards{L: tc.l, R: tc.r}}
+			s := snapshot{cards: testCards(tc.l, tc.r)}
 			if got := navSideLeft(cfg, s); got != tc.wantNav {
 				t.Fatalf("navSideLeft = %v，want %v", got, tc.wantNav)
 			}
@@ -79,7 +81,7 @@ func TestLyricSideAvoidsVisibleNav(t *testing.T) {
 	cfg.Features.Nav = true
 	cfg.NavLeft = true // 原厂地图在左
 	s := snapshot{
-		cards: oemCards{L: 0, R: 1}, // 地图左、音乐右
+		cards: testCards(0, 1), // 地图左、音乐右
 		navOK: true,
 	}
 	if !navSideLeft(cfg, s) {
@@ -95,7 +97,7 @@ func TestOEMCardUnknownStatus(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.NavLeft = true
 	cfg.LyricLeft = boolPtr(false)
-	s := snapshot{cards: oemCards{L: cardUnknown, R: cardUnknown}}
+	s := snapshot{cards: testCards(cardUnknown, cardUnknown)}
 	doc := buildStatus(s, cfg, true, false, "")
 	if doc.CardKnown {
 		t.Fatalf("读不到时应标未知: %+v", doc)
@@ -108,6 +110,13 @@ func TestOEMCardUnknownStatus(t *testing.T) {
 	}
 	if doc.LyricSide != "right" {
 		t.Fatalf("音乐卡应回退配置到右: %+v", doc)
+	}
+
+	// 还没开始读的零值不能当成「两侧都选了地图 0」。
+	zero := snapshot{}
+	doc = buildStatus(zero, cfg, true, false, "")
+	if doc.CardKnown || doc.CardL != cardUnknown || doc.CardR != cardUnknown {
+		t.Fatalf("零值应视为未知: %+v", doc)
 	}
 }
 
@@ -137,7 +146,7 @@ func TestCardWakeOnSwitch(t *testing.T) {
 
 func TestCardStatusKnown(t *testing.T) {
 	cfg := defaultConfig()
-	s := snapshot{cards: oemCards{L: 1, R: 0}}
+	s := snapshot{cards: testCards(1, 0)}
 	doc := buildStatus(s, cfg, true, false, "")
 	if !doc.CardKnown || doc.CardL != 1 || doc.CardR != 0 {
 		t.Fatalf("status 未带原厂卡片值: %+v", doc)
@@ -161,7 +170,7 @@ func TestOEMCardsMovePaintSides(t *testing.T) {
 	cfg.Features.LyricBg = false
 
 	// 原厂左地图、右音乐 → 导航左、音乐右。
-	s.cards = oemCards{L: 0, R: 1}
+	s.cards = testCards(0, 1)
 	cv := newCanvas()
 	paintFrame(cv, cfg, s, true, 0, true)
 	if rectNonEmpty(cv, 106, 600, 610, 626) == 0 {
@@ -178,7 +187,7 @@ func TestOEMCardsMovePaintSides(t *testing.T) {
 	}
 
 	// 原厂左音乐、右地图 → 导航右、音乐左。
-	s.cards = oemCards{L: 1, R: 0}
+	s.cards = testCards(1, 0)
 	cv = newCanvas()
 	paintFrame(cv, cfg, s, true, 0, true)
 	if rectNonEmpty(cv, 1311, 600, 1815, 626) == 0 {
