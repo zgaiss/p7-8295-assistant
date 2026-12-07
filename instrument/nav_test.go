@@ -58,9 +58,9 @@ func TestPopupHidesNavByActualSide(t *testing.T) {
 		t.Fatal("右侧弹窗应收右侧导航")
 	}
 
-	// 导航切左侧：左侧弹窗收导航，右侧弹窗不影响。
+	// 原厂地图切到左侧：左侧弹窗收导航，右侧弹窗不影响。
 	cfgL := defaultConfig()
-	cfgL.NavLeft = true
+	s.cards = testCards(0, 1)
 	s.pop = popupGate{L: true}
 	cv = newCanvas()
 	paintFrame(cv, cfgL, s, true, 0, true)
@@ -81,6 +81,7 @@ func TestPopupHidesLyricByActualSide(t *testing.T) {
 	s.lyric = lyricSample()
 	cfg := defaultConfig()
 	cfg.Features.LyricBg = false
+	cfg.Features.LyricCard = boolPtr(false) // 本用例测旧版拖拽歌词
 
 	// 默认歌词在左半边 → 左侧弹窗隐藏。
 	s.pop = popupGate{L: true}
@@ -133,5 +134,123 @@ func TestPopupHideSwitchOff(t *testing.T) {
 	paintFrame(cv, cfg, s, true, 0, true)
 	if rectNonEmpty(cv, 1311, 553, 1815, 626) == 0 {
 		t.Fatal("关闭弹窗避让后不应隐藏导航")
+	}
+}
+
+func TestMusicCardAutoSide(t *testing.T) {
+	s := sampleSnapshot() // 默认原厂左音乐/右地图
+	if !musicCardSelected(defaultConfig(), s) || !lyricSideLeft(defaultConfig(), s) {
+		t.Fatal("左音乐时应显示音乐卡并在左")
+	}
+	// 原厂左地图/右音乐：音乐卡跟着到右。
+	s.cards = testCards(0, 1)
+	if !musicCardSelected(defaultConfig(), s) || lyricSideLeft(defaultConfig(), s) {
+		t.Fatal("右音乐时音乐卡应在右")
+	}
+	// 原厂没有选音乐：整卡不显示，侧别不再由导航/配置推断。
+	s.cards = testCards(2, 0)
+	if musicCardSelected(defaultConfig(), s) {
+		t.Fatal("没选音乐卡时不应显示音乐卡")
+	}
+	if lyricSideName(defaultConfig(), s) != "none" {
+		t.Fatalf("没选音乐卡时 lyricSide 应为 none，got %q", lyricSideName(defaultConfig(), s))
+	}
+}
+
+func TestMusicCardRenderingAndPopup(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.lyricOK = true
+	s.lyric = lyricSample()
+	cfg := defaultConfig()
+
+	// 导航在右 → 音乐卡在左；右侧为空。
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	if rectNonEmpty(cv, 110, 458, 600, 590) == 0 {
+		t.Fatal("音乐卡应画在左侧")
+	}
+	if rectNonEmpty(cv, 1310, 460, 1800, 550) != 0 {
+		t.Fatal("导航在右时右侧不应有音乐卡")
+	}
+
+	// 原厂左地图/右音乐 → 音乐卡到右。
+	s.cards = testCards(0, 1)
+	c := defaultConfig()
+	cv = newCanvas()
+	paintFrame(cv, c, s, true, 0, true)
+	if rectNonEmpty(cv, 1310, 460, 1800, 550) == 0 {
+		t.Fatal("导航在左时音乐卡应在右")
+	}
+
+	// 左侧弹窗收起左侧音乐卡。
+	s.pop = popupGate{L: true}
+	cv = newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	if rectNonEmpty(cv, 110, 458, 600, 590) != 0 {
+		t.Fatal("左侧弹窗应收起左侧音乐卡")
+	}
+}
+
+func TestMusicCardNoLyricsPlaceholder(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.lyricOK = true
+	s.lyric = lyricInfo{title: "歌名", artist: "歌手", playing: true}
+	cv := newCanvas()
+	paintFrame(cv, defaultConfig(), s, true, 0, true)
+	if rectNonEmpty(cv, 110, 458, 600, 590) == 0 {
+		t.Fatal("有歌名无 LRC 也应画音乐卡占位")
+	}
+}
+
+// status.json 的 navShown / lyricShown 必须反映"本帧真的画了没有"，而不是配置。
+func TestStatusDrawnFlags(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.lyric = lyricSample()
+	s.lyricOK = true
+	cfg := defaultConfig()
+	cfg.Features.Lyric = true
+	cfg.NavLeft = false // 导航卡在右
+
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc := buildStatus(s, cfg, true, false, "")
+	if !doc.NavShown || !doc.LyricShown {
+		t.Fatalf("两张卡都在画时 navShown/lyricShown 应为 true: %+v", doc)
+	}
+	// 导航在右 → 音乐卡自动放左
+	if doc.LyricSide != "left" {
+		t.Fatalf("导航在右时音乐卡应在左，got %q", doc.LyricSide)
+	}
+
+	// 左侧弹窗：只收起左侧音乐卡，导航卡（右）不受影响
+	s.pop = popupGate{L: true}
+	cv = newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc = buildStatus(s, cfg, true, false, "")
+	if doc.LyricShown {
+		t.Fatal("同侧弹窗时 lyricShown 应为 false")
+	}
+	if !doc.NavShown {
+		t.Fatal("异侧导航卡应保持显示")
+	}
+
+	// 没有歌词数据：音乐卡不画
+	s2 := sampleSnapshot()
+	s2.navOK = true
+	s2.lyricOK = false
+	cv = newCanvas()
+	paintFrame(cv, cfg, s2, true, 0, true)
+	doc = buildStatus(s2, cfg, true, false, "")
+	if doc.LyricShown || !doc.NavShown {
+		t.Fatalf("无歌词时只应有导航卡: %+v", doc)
+	}
+
+	// 屏幕关闭：两张卡都不算"显示"
+	doc = buildStatus(s, cfg, false, false, "")
+	if doc.NavShown || doc.LyricShown {
+		t.Fatal("screenOn=false 时不应报告卡片已显示")
 	}
 }

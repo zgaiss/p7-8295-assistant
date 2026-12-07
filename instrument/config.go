@@ -73,9 +73,12 @@ type FeatureCfg struct {
 	// PopupHide 原厂弹窗避让：仪表按 ECluster D-Bus 的左右弹窗事件隐藏同侧歌词/导航卡。
 	// 用指针区分「字段缺失」和「明确关掉」：旧车机 APK 写的 config.json 没有该字段，缺失按开。
 	PopupHide *bool `json:"popupHide"`
-	// LyricScroll 歌词滚动：左上角歌词卡三行滚动 + 当前行跑马灯。缺失按开（旧配置兼容）。
+	// LyricScroll 歌词滚动：三行滚动 + 当前行跑马灯。缺失按开（旧配置兼容）。
 	LyricScroll *bool `json:"lyricScroll"`
-	Debug       bool  `json:"debug"` // 调试信息
+	// LyricCard 歌词改为底部音乐卡（歌名/歌手 + 三行歌词，自动左右）。
+	// 缺失按开；显式 false 回到旧版左上角可拖拽歌词。
+	LyricCard *bool `json:"lyricCard"`
+	Debug     bool  `json:"debug"` // 调试信息
 }
 
 type ZoomCfg struct {
@@ -122,11 +125,16 @@ type Config struct {
 	DayNight string      `json:"dayNight"` // auto | day | night
 	Layout   LayoutCfg   `json:"layout"`
 	LyricPos LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
-	Ext      ExtCfg      `json:"ext"`
-	Link     LinkCfg     `json:"link"` // 运行态长连接（车机 → 仪表）
-	// NavLeft 导航两张卡放左侧（默认右侧）。整组镜像，弹窗避让跟着实际侧别走。
-	NavLeft   bool `json:"navLeft"`
-	ShowClock bool `json:"showClock"` // 预留：左下角时钟
+	// LyricCardScale 底部音乐卡字体等比缩放（0.8~1.3，1=默认）；卡片位置/尺寸不变。
+	LyricCardScale float64 `json:"lyricCardScale"`
+	Ext            ExtCfg  `json:"ext"`
+	Link           LinkCfg `json:"link"` // 运行态长连接（车机 → 仪表）
+	// NavLeft 只用于「原厂两侧都选中地图(0)」时的平局选择；平时导航卡严格跟原厂地图侧。
+	NavLeft bool `json:"navLeft"`
+	// LyricLeft 只用于「原厂两侧都选中音乐(1)」时的平局选择；没选中音乐卡时整卡隐藏。
+	// 指针区分「旧配置缺字段」和「明确放右侧」：缺失按左。
+	LyricLeft *bool `json:"lyricLeft"`
+	ShowClock bool  `json:"showClock"` // 预留：左下角时钟
 }
 
 // LinkEnabled 长连接是否启用：字段缺失（旧 config.json）视为启用。
@@ -137,6 +145,8 @@ func (c Config) LinkEnabled() bool {
 // popupHide / lyricScroll：字段缺失（旧车机 APK 写的 config.json）按开处理。
 func (f FeatureCfg) popupHide() bool   { return f.PopupHide == nil || *f.PopupHide }
 func (f FeatureCfg) lyricScroll() bool { return f.LyricScroll == nil || *f.LyricScroll }
+func (f FeatureCfg) lyricCard() bool   { return f.LyricCard == nil || *f.LyricCard }
+func (c Config) lyricLeft() bool       { return c.LyricLeft == nil || *c.LyricLeft }
 
 func boolPtr(b bool) *bool { return &b }
 
@@ -159,15 +169,18 @@ func defaultConfig() Config {
 			ChargeYield: true,
 			PopupHide:   boolPtr(true),
 			LyricScroll: boolPtr(true),
+			LyricCard:   boolPtr(true),
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
-		Zoom:     ZoomCfg{Speed: 60, Ms: 4000},
-		DayNight: "auto",
-		Layout:   LayoutCfg{DX: 0, DY: 0, Scale: 1},
-		LyricPos: LyricPosCfg{DX: 0, DY: 0},
-		Ext:      ExtCfg{TTLMs: 30000},
-		Link:     LinkCfg{Port: 9003},
+		Zoom:           ZoomCfg{Speed: 60, Ms: 4000},
+		DayNight:       "auto",
+		Layout:         LayoutCfg{DX: 0, DY: 0, Scale: 1},
+		LyricPos:       LyricPosCfg{DX: 0, DY: 0},
+		LyricCardScale: 1,
+		Ext:            ExtCfg{TTLMs: 30000},
+		Link:           LinkCfg{Port: 9003},
+		LyricLeft:      boolPtr(true),
 	}
 }
 
@@ -214,6 +227,14 @@ func (c *Config) normalize() {
 	// 歌词块整体缩放：0.6~1.8（0 或缺失视为 1，兼容旧配置）。
 	// 包围盒随缩放变化，边界必须按缩放后的尺寸算，否则放大后 DX 上限仍按 640 算，
 	// 块会有一截探出屏外。
+	// 底部音乐卡字体缩放：0.8~1.3；缺失/越界回到 1（与界面的 80%~130% 一致）。
+	if c.LyricCardScale <= 0 {
+		c.LyricCardScale = 1
+	} else if c.LyricCardScale < 0.8 {
+		c.LyricCardScale = 0.8
+	} else if c.LyricCardScale > 1.3 {
+		c.LyricCardScale = 1.3
+	}
 	if c.LyricPos.Scale <= 0 {
 		c.LyricPos.Scale = 1
 	} else if c.LyricPos.Scale < 0.6 {
@@ -329,6 +350,12 @@ func (c Config) mask() int {
 	}
 	if c.Features.lyricScroll() {
 		m |= 8388608
+	}
+	if c.Features.lyricCard() {
+		m |= 16777216
+	}
+	if c.lyricLeft() {
+		m |= 33554432
 	}
 	return m
 }
@@ -469,14 +496,30 @@ type statusDoc struct {
 	Charging bool   `json:"charging"`
 	Chg      string `json:"chg"`
 	// 弹窗避让诊断：L/R=该侧当前是否隐藏，msL/msR=窗口余量，why=触发源。
-	PopupL      int    `json:"popupL"`
-	PopupR      int    `json:"popupR"`
-	PopupMsL    int64  `json:"popupMsL"`
-	PopupMsR    int64  `json:"popupMsR"`
-	PopupWhy    string `json:"popupWhy"`
-	NavLeft     bool   `json:"navLeft"`
-	LyricScroll bool   `json:"lyricScroll"`
-	Log         string `json:"log"`
+	PopupL   int    `json:"popupL"`
+	PopupR   int    `json:"popupR"`
+	PopupMsL int64  `json:"popupMsL"`
+	PopupMsR int64  `json:"popupMsR"`
+	PopupWhy string `json:"popupWhy"`
+	NavLeft  bool   `json:"navLeft"`
+	// 原厂左右卡原始选择（getprop，-1=读不到）与是否两侧都读到。
+	// 选中不等于可见；实际侧别看 navLeft / lyricSide。
+	CardL     int   `json:"cardL"`
+	CardR     int   `json:"cardR"`
+	CardKnown bool  `json:"cardKnown"`
+	CardAgeMs int64 `json:"cardAgeMs"`
+	// NavShown / LyricShown 是本帧实际画出来的状态（不是配置）：想确认
+	// 「仪表到底显示了导航卡/音乐卡，还是只显示了其中一张」直接看这两个。
+	NavShown bool `json:"navShown"`
+	// 原厂当前是否真的选中了导航(0)/音乐(1)；false 时对应卡片整卡不画。
+	NavSelected   bool   `json:"navSelected"`
+	MusicSelected bool   `json:"musicSelected"`
+	LyricShown    bool   `json:"lyricShown"`
+	LyricLeft     bool   `json:"lyricLeft"`
+	LyricScroll   bool   `json:"lyricScroll"`
+	LyricCard     bool   `json:"lyricCard"`
+	LyricSide     string `json:"lyricSide"`
+	Log           string `json:"log"`
 }
 
 // buildStatus 组装 status.json 内容。
@@ -488,6 +531,8 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	if s.gearOK && s.gear != 4 {
 		mode = "drive"
 	}
+	cardL, cardR := s.cards.raw()
+	navLeft, navSelected := navSideLeft(cfg, s)
 	doc := statusDoc{
 		TS:         time.Now().UnixMilli(),
 		PID:        os.Getpid(),
@@ -530,8 +575,19 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		ExtAgeMs:      s.extAgeMs,
 		Charging:      charging,
 		Chg:           chgRaw,
-		NavLeft:       cfg.NavLeft,
+		NavLeft:       navLeft,
+		NavSelected:   navSelected,
+		MusicSelected: musicCardSelected(cfg, s),
+		CardL:         cardL,
+		CardR:         cardR,
+		CardKnown:     s.cards.known(),
+		CardAgeMs:     s.cards.ageMs(time.Now()),
+		NavShown:      drawn.nav && screenOn,
+		LyricShown:    drawn.lyric && screenOn,
+		LyricLeft:     cfg.lyricLeft(),
 		LyricScroll:   cfg.Features.lyricScroll(),
+		LyricCard:     cfg.Features.lyricCard(),
+		LyricSide:     lyricSideName(cfg, s),
 	}
 	if s.pop.L {
 		doc.PopupL = 1

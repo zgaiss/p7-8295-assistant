@@ -132,6 +132,9 @@ type snapshot struct {
 
 	// 原厂弹窗避让（见 popup.go）：由 D-Bus 事件/轮询算出，paintFrame 按侧跳过卡片。
 	pop popupGate
+	// 原厂左右卡选择（persist.hmi.left_card/right_card，见 cardstate.go）。
+	// 只影响助手导航卡/音乐卡放哪侧；“选中”不等于“可见”。
+	cards oemCards
 
 	busOK    bool
 	extAgeMs int64

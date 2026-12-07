@@ -99,12 +99,19 @@ func (p *popupDetector) observeProperty(name string, v any, now time.Time) {
 	switch {
 	case strings.Contains(n, "host_icm_osdshow") || strings.Contains(n, "host_icm_osd_show"):
 		p.osdAt = now
+	case strings.Contains(n, "host_sws_rmute_button"):
+		// 静音键实测比 ICM_OSDSHOW 早约 30ms（参考实现 21:06:28.885 → .917），
+		// 先按右侧 OSD 预避让，等 OSD 事件到了再续窗。
+		p.osdAt = now
 	case strings.Contains(n, "host_icm_wheel_key") || strings.Contains(n, "host_icm_wheelkey"):
 		if k, ok := wheelKeyOf(v); ok {
 			p.wheelKey(k, now)
 		}
 	case strings.Contains(n, "host_icm_sync_signal"):
 		p.syncSignal(v)
+	case strings.Contains(n, "host_icm_allcard_refrsh"):
+		// 原厂刷新全部卡片：可能伴随左右选择变化，补读两侧。
+		wakeCardRead()
 	case strings.Contains(n, "host_icm_bluetooth_phone"):
 		if s, ok := statusOf(v); ok {
 			p.call = boolInt(s == 1)
@@ -146,8 +153,10 @@ func (p *popupDetector) wheelKey(k int, now time.Time) {
 		p.keyLAt = now
 	case k == 1081 || k == 1082:
 		p.cardLAt = now
+		wakeCardRead()
 	case k == 1083 || k == 1084:
 		p.cardRAt = now
+		wakeCardRead()
 	}
 }
 
@@ -158,8 +167,21 @@ func (p *popupDetector) syncSignal(v any) {
 	}
 	progress := jsonInt(s, `(?i)"?SyncProgress"?\s*[:=]\s*(-?\d+)`)
 	if progress == 0 {
+		// 菜单从开→关：ECluster 这时才把选择写回 persist.hmi.*，
+		// 叫醒卡片读取循环；250ms 延迟在 watchCards 里做。
+		if p.menuL != 0 || p.menuR != 0 {
+			wakeCardRead()
+		}
 		p.menuL, p.menuR = 0, 0
 		return
+	}
+	// 本固件实际发的是 {"SyncMode":"RightSwitchMode","SyncProgress":1}，
+	// 不是 LeftSwitchMode/RightSwitchMode 数字字段；两种形态都认。
+	if strings.Contains(s, "LeftSwitchMode") {
+		p.menuL = 1
+	}
+	if strings.Contains(s, "RightSwitchMode") {
+		p.menuR = 1
 	}
 	if m := jsonInt(s, `(?i)"?LeftSwitchMode"?\s*[:=]\s*(-?\d+)`); m != 0 {
 		p.menuL = 1
@@ -280,6 +302,11 @@ func boolInt(b bool) int {
 // ---------- 值解析（兼容 int/float/string/JSON 字符串） ----------
 
 func intOf(v any) (int, bool) {
+	// ECluster 的属性值是 (iiix)/(iisx) 结构：先取内层第 3 个元素（真正业务值）。
+	// PropertiesChanged 里 godbus 会把它解成 []any，而不是裸 int/string。
+	if a, ok := v.([]any); ok && len(a) >= 3 {
+		return intOf(a[2])
+	}
 	switch n := v.(type) {
 	case int:
 		return n, true
@@ -326,6 +353,19 @@ func textOf(v any) string {
 	}
 	if b, ok := v.([]byte); ok {
 		return string(b)
+	}
+	// (iisx) 结构：优先取内层字符串（wheelKey/sync/phone 的 JSON 都在这里）。
+	if a, ok := v.([]any); ok {
+		if len(a) >= 3 {
+			if s, ok := a[2].(string); ok {
+				return s
+			}
+		}
+		for _, e := range a {
+			if s, ok := e.(string); ok {
+				return s
+			}
+		}
 	}
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -391,6 +431,12 @@ func doorAny(v any) (bool, bool) {
 		}
 		return false, true
 	case []any:
+		// (iiaix) 结构：内层数组在 index 2。
+		if len(a) >= 3 {
+			if any, ok := doorAny(a[2]); ok {
+				return any, true
+			}
+		}
 		for _, n := range a {
 			if k, ok := intOf(n); ok && k != 0 {
 				return true, true

@@ -377,6 +377,7 @@ func daemonMain() {
 	cfg, cfgAt, _ := loadConfig(cfgPath)
 	b := &box{cfg: cfg, cfgAt: cfgAt}
 	b.pop = newPopupDetector()
+	livePopupGate = func() popupGate { return b.pop.gate(time.Now()) }
 	lg.Printf("配置: 全局=%v mask=%d 日夜=%s zoom=%.0fkmh/%.0fms", cfg.Enabled, cfg.mask(), cfg.DayNight, cfg.Zoom.Speed, cfg.Zoom.Ms)
 
 	// 长连接（HTTP，车机 → 仪表）：只承载运行态数据，和 bus/fb 初始化无关。
@@ -413,6 +414,7 @@ func daemonMain() {
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
 	go watchPopup(c, b, stopc)
+	go watchCards(b, lg, stopc)
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
 	go dumpBusProps(c, lg, false)
@@ -872,6 +874,7 @@ func daemonMain() {
 
 		// 视频模式：动画和文字都由播放器那侧合成，本进程这一轮完全不碰 fb1
 		if videoMode {
+			drawn = drawnState{} // 没画任何浮动卡，别让 status 报上一帧的旧值
 			// ⑦ 缩放动画时钟即便在视频模式也要推进（Issue #7）：
 			// tAnim 供文字层 overlay 的警示条轮播使用；原实现把它放在本 continue
 			// 之后，导致播放期间 tAnim 冻结、警示条不转。这里单独推进它。
@@ -888,6 +891,7 @@ func daemonMain() {
 
 		// 充电中 / 全局关闭：都不画，保持原厂画面
 		if !cfg2.Enabled || hold {
+			drawn = drawnState{}
 			continue
 		}
 

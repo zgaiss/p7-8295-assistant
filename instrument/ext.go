@@ -41,7 +41,8 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 		b.s.navOK = false
 	}
 	// 歌词
-	if ext.Lyric != nil && (ext.Lyric.Cur != "" || ext.Lyric.Next != "") {
+	if ext.Lyric != nil && (ext.Lyric.Cur != "" || ext.Lyric.Next != "" ||
+		ext.Lyric.Title != "" || ext.Lyric.Artist != "") {
 		b.s.lyric = lyricInfo{
 			cur: ext.Lyric.Cur, next: ext.Lyric.Next,
 			title: ext.Lyric.Title, artist: ext.Lyric.Artist,

@@ -82,6 +82,25 @@ func updateLyricRoll(cur, next, title string, now time.Time) (float64, bool) {
 	return 1, false
 }
 
+// updateLyricRollStatic 关闭滚动时的状态推进：只做行切换，不产生 220ms 过场。
+func updateLyricRollStatic(cur, next, title string, now time.Time) {
+	cur = strings.TrimSpace(cur)
+	next = strings.TrimSpace(next)
+	title = strings.TrimSpace(title)
+	r := &lyrRoll
+	if title != r.title || r.cur == "" {
+		*r = lyricRollState{title: title, cur: cur, next: next, lineStart: now}
+		return
+	}
+	if cur != r.cur {
+		r.prev, r.cur, r.next = r.cur, cur, next
+		r.lineStart = now
+		r.animating = false
+		return
+	}
+	r.next = next
+}
+
 // lyricRows 返回本帧要画的行（最多 4 行：动画期旧三行 + 新下一行）。
 // 每行的角色用 idx 表示：-1=旧上一行(动画中，画完即走)，0=上一行，1=当前行，2=下一行。
 type lyricDrawRow struct {

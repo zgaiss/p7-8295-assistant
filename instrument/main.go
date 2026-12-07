@@ -180,6 +180,8 @@ func sampleSnapshot() snapshot {
 	s.nav = navInfo{distM: 12800, timeS: 840, arrive: "09:10"}
 	s.navOK = true
 	s.busOK = true
+	// 预览/单测的默认原厂卡位：左音乐(1)、右地图(0)，对应助手导航右、音乐左。
+	s.cards = oemCards{L: 1, R: 0, At: time.Now()}
 	return s
 }
 

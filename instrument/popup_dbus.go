@@ -86,7 +86,7 @@ func pollPopupOnce(c *busCtx, b *box, now time.Time) {
 		b.pop.observeProperty("host_bcm_door", boolInt(any), now)
 		ok = true
 	}
-	// 这三个属性可能是 JSON 字符串/结构，用 callVal 原样交给解析器。
+	// 这两个属性可能是 JSON 字符串/结构，用 callVal 原样交给解析器。
 	for _, method := range []string{
 		"get_host_icm_sync_signal",
 		"get_host_icm_bluetooth_phone",

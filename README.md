@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.22.0）
+# P7 仪表助手 · 源码（v2.22.21）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.0 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 152）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.21 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 173）。
 
 ---
 
@@ -266,24 +266,53 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - **盲区仍走 p7bsd 常驻探针**（100ms、SystemProperties），没有并入这个代理：CarProperty 的 BSD 更新率还没验证，搬过去可能更慢。
 
 
-13. **原厂弹窗避让、导航卡左右、歌词滚动**（#57）。
+13. **原厂弹窗避让、卡片跟随、导航卡左右、歌词滚动**（#57 / #65）。
 
-    三件事都在仪表端完成，车机只下发开关，不新增 adb logcat 流：
+    这些都在仪表端完成，车机只下发开关，不新增 adb logcat 流：
 
     - **弹窗避让**：`popup.go` 用 ECluster D-Bus 的 `host_icm_osdshow` / `host_icm_wheel_key` / `host_icm_sync_signal` /
-      `host_icm_bluetooth_phone` / `host_egear_n_remind` / `host_bcm_door` / `host_vcu_current_gearlev` /
+      `host_sws_rmute_button` / `host_icm_bluetooth_phone` / `host_egear_n_remind` / `host_bcm_door` / `host_vcu_current_gearlev` /
       `host_eradar_display_state` / `host_mcu_eautopilot_tips_id` / `host_mcu_eacc_cc_light` 判定左右侧；
       `popup_dbus.go` 订阅 PropertiesChanged，并每 500ms 轮询雷达/车门/档位/tips/ACC 灯兜底「只改值不发事件」的路径。
       事件窗口 2.5s（按键/OSD）、1.5s（切卡）、3.2s（ACC 灯 6→4）；车门/雷达/N 档/菜单/来电是锁存。
       **R 档纯倒车不隐藏、P 档不因开门/雷达隐藏**；总线 5s 无成功读数自动清锁存（fail-open）。
       按侧只收起同侧歌词卡/导航卡，胎压/底部数据行/红绿灯不参与。
-    - **导航卡左右**：`config.json` 的 `navLeft` 决定两张卡整组镜像到左侧（x 106/409）或保持右侧（x 1311/1614）；
-      弹窗避让跟着实际侧别走。车机「显示内容 → 导航卡放左侧」可切。
+      画浮动卡前会再取一次弹窗状态，OSD/按键若刚好在画胎压/底部数据期间出现，本帧就避让；
+      静音键 `host_sws_rmute_button` 比 `host_icm_osdshow` 早约 30ms，先按右侧预避让。
+    - **原厂卡片跟随**：仪表端直接读本机 `persist.hmi.left_card` / `persist.hmi.right_card`
+      （`/usr/bin/getprop`，500ms 超时），按 0=地图、1=音乐、2=车况、3=能耗、4=里程 认卡位，
+      5 是渲染态按未知处理。**严格门控**：只有原厂选中 0 才画导航卡、选中 1 才画音乐卡，
+      对应内容放到对应卡位；没选中、读不到、或选中车况/能耗/里程时整卡不画，不拿另一张卡或配置补位。
+      两侧都是地图/音乐时分别用 `navLeft` / `lyricLeft` 做平局选择。
+      `/data/property/persist.hmi.*` 的 inotify 写入事件是主路径，属性落盘后立即重读；
+      切卡键 1081–1084、`host_icm_sync_signal`、`host_icm_allcard_refrsh` 变化再触发补读
+      （先立即读，再 60ms×6 补读，覆盖按键早于落盘）；平时 1s 兜底。
+      **选中不等于可见**：`Card.Visible` 在 Kanzi 内，遮挡仍只按弹窗事件避让；胎压报警灯暂不参与（2.22.13 撤掉，左侧可正常显示）。
+    - **导航卡左右**：实际侧别严格由原厂地图卡决定，两张卡整组镜像到左侧（x 106/409）或右侧（x 1311/1614）；
+      只有两侧都选中地图时才用 `config.json` 的 `navLeft` 决定放哪侧，其他情况不显示。
+    - **歌词音乐卡**（默认）：底部左/右 490×220 卡位（左 x110–600 / 右 x1310–1800，y450–670），
+      歌名·歌手 30px 放屏幕顶部（y145，避开原厂播放条那一行）+ 三行歌词（基线 515/571/627，行距 56，当前行 42px、上下行 34px）；
+      字体支持 80%~130% 等比缩放（`lyricCardScale`，App「歌词设置 → 歌词大小」）；
+      缩放时歌词区**上边缘固定在 y455**（与原厂封面→进度条间距对齐），只向下长。
+      关闭「歌词滚动」时当前行不跑马灯，先缩字号（当前行最低 72%）显示最大字数，仍放不下再省略；
+      开启滚动时才跑马灯。关闭底部音乐卡后，自定义位置固定走老版静态块（歌名 + 当前行 + 下一行）。
+      没有 LRC 时也画卡并显示「暂时没有歌词」，不再整块消失。卡位**严格跟原厂音乐卡侧**；
+      没选中音乐卡（车况/能耗/里程/未知）整卡隐藏，不按导航对面或默认侧补位；
+      两侧都选中音乐时用 `lyricLeft` 决定；同侧弹窗时音乐卡收起。
+      **胎压报警灯暂不参与避让**：2.22.13 先撤掉「灯亮隐藏左侧」规则，避免低胎压时左侧完全无法显示；后续单独评估。
+    - **音乐卡背景**：与 main 的歌词卡同一套——`bgmap.go` 从原厂底图按屏幕坐标逐点取色 + 565 抖动，
+      不压暗、不提亮、不加描边，实车上与底图逐点一致（完全融入周边环境，看不出卡片边界）；
+      取不到底图色值表时才退回固定色 `#DFE3EB` / `#191A1F`。
     - **歌词滚动**：`lyric_roll.go` 维护「上一行/当前行/下一行」三行窗口；前进一行时 220ms 上滑，
       字号/颜色同步过渡；跳行/回退/换歌直接切换。当前行超宽时先停 600ms，再按 40px/s 跑马灯（行尾留 48px 循环）。
-      车机「歌词位置 → 歌词滚动」可关回旧版静态布局；底部歌词布局不受影响。
+    - **旧版模式**：关掉「底部音乐卡」回到左上角可拖拽歌词块；「歌词位置」页只对旧版模式生效。
     - **诊断**：`status.json` 新增 `popupL` / `popupR` / `popupMsL` / `popupMsR` / `popupWhy` / `navLeft` / `lyricScroll`。
-      `config.json` 的 `features.popupHide`、`features.lyricScroll`、顶层 `navLeft` 缺失时按默认（开/开/右）处理。
+      `navShown` / `lyricShown` 是本帧**实际画出来**的导航卡/音乐卡（不是配置位），配合 `navLeft` / `lyricSide`
+      可以直接确认「显示了哪几张卡、各在哪一侧」；`navSelected` / `musicSelected` 是原厂是否选中了对应卡，
+      `lyricSide` 在没选中音乐时为 `none`；充电让出/视频模式/屏幕关闭时两者恒为 false。
+      `cardL` / `cardR` 是原厂左右卡原始值（-1=读不到），`cardKnown` 表示两侧是否都读到，
+      `cardAgeMs` 是最近一次读取的年龄；`navLeft` / `lyricSide` 是换算后的实际侧别。
+      `config.json` 的 `features.popupHide`、`features.lyricScroll`、`features.lyricCard`、顶层 `navLeft` / `lyricLeft` 缺失时按默认（开/开/开/右/左）处理。
 14. **充电页的数据采集**。
 
     - 分两层：**轻探针**每 1 秒读 4 个状态量（MCU 充电状态、枪状态、桩状态、电流），喂「充电让出」与「充电页接管」两套状态机；
@@ -348,6 +377,8 @@ instrument/
   link_srv.go      :9003 HTTP 长连接：ext 进内存、状态流回推（见第四节第 11 条）
   popup.go         弹窗避让状态机（纯逻辑，可单测）
   popup_dbus.go    PropertiesChanged 订阅 + 500ms 轮询兜底
+  cardstate.go     原厂左右卡 getprop 读取、侧别换算与切卡唤醒（只读）
+  cardwatch_linux.go  属性文件 inotify 事件源（Linux）
   lyric_roll.go    歌词三行滚动/换行动画/跑马灯纯计算
   link_logtap 相关：日志搬运在 tools/carprobe 的 LogTap.java（见第 12 条）
   ext.go           车机 ext → snapshot 的字段折算与时效（长连接与文件通道共用）
@@ -370,6 +401,7 @@ instrument/
   离线诊断请读状态流（`curl -N 172.20.1.40:9003/v1/status`）。
 - **代理的保活只验证到"进程被 kill 后 20 秒内自愈"**；车机休眠/唤醒、adb 断开、CarService 重启后的长期保活还没有 24 小时数据。
 - **弹窗避让的属性名/值域来自 P7ClusterAssist v1.2.294 的 820A/仪表实测**；本车固件的字段是否完全一致仍以 `status.json` 的 `popupWhy` 为准。读不到时 fail-open，不会误隐藏。
+- **原厂“选中卡”不等于“可见”**：`persist.hmi.left_card/right_card` 只说明左右卡位选了什么，`Card.Visible` 在 Kanzi 内没有对外接口；音乐/地图是否被空调、音量、低胎压面板挡住不在状态里。助手只按“选中侧”摆位，遮挡只靠弹窗事件避让；胎压报警灯暂不隐藏左侧卡片。
 - 歌词跑马灯在超长行上会横向移动；仪表的 20fps 主循环下按 40px/s 走，暂不提供速度/停顿的热调参数。
 
 ### 仪表端部署约束（真机踩出来的，别绕）
