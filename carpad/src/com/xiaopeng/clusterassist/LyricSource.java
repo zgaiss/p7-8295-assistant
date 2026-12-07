@@ -62,14 +62,18 @@ public final class LyricSource {
     private LyricSource() {
     }
 
+    /** 有音乐卡内容：歌名/歌手/当前歌词任一存在，且最近 15 秒内取到过。 */
     public static boolean fresh() {
         long a = at;
-        return a > 0 && System.currentTimeMillis() - a < 15000 && !cur.isEmpty();
+        return a > 0 && System.currentTimeMillis() - a < 15000
+                && (!cur.isEmpty() || !next.isEmpty() || !title.isEmpty() || !artist.isEmpty());
     }
 
     public static void clear() {
         cur = "";
         next = "";
+        title = "";
+        artist = "";
         progress = -1;
         at = 0;
         playing = false;
@@ -126,8 +130,8 @@ public final class LyricSource {
 
             String t = md.getString(MediaMetadata.METADATA_KEY_TITLE);
             String a = md.getString(MediaMetadata.METADATA_KEY_ARTIST);
-            if (t != null) title = t;
-            if (a != null) artist = a;
+            title = t == null ? "" : t;
+            artist = a == null ? "" : a;
 
             playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
             long dur = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
@@ -148,11 +152,16 @@ public final class LyricSource {
 
             String lrc = extractLrc(md);
             if (lrc == null || lrc.isEmpty()) {
+                // 有音乐但没有 LRC：清掉旧歌词，保留标题/歌手，仪表画卡+占位。
+                cur = "";
+                next = "";
                 at = System.currentTimeMillis();
                 return;
             }
             List<Line> lines = parse(lrc);
             if (lines.isEmpty()) {
+                cur = "";
+                next = "";
                 at = System.currentTimeMillis();
                 return;
             }

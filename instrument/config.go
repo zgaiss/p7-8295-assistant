@@ -73,9 +73,12 @@ type FeatureCfg struct {
 	// PopupHide 原厂弹窗避让：仪表按 ECluster D-Bus 的左右弹窗事件隐藏同侧歌词/导航卡。
 	// 用指针区分「字段缺失」和「明确关掉」：旧车机 APK 写的 config.json 没有该字段，缺失按开。
 	PopupHide *bool `json:"popupHide"`
-	// LyricScroll 歌词滚动：左上角歌词卡三行滚动 + 当前行跑马灯。缺失按开（旧配置兼容）。
+	// LyricScroll 歌词滚动：三行滚动 + 当前行跑马灯。缺失按开（旧配置兼容）。
 	LyricScroll *bool `json:"lyricScroll"`
-	Debug       bool  `json:"debug"` // 调试信息
+	// LyricCard 歌词改为底部音乐卡（歌名/歌手 + 三行歌词，自动左右）。
+	// 缺失按开；显式 false 回到旧版左上角可拖拽歌词。
+	LyricCard *bool `json:"lyricCard"`
+	Debug     bool  `json:"debug"` // 调试信息
 }
 
 type ZoomCfg struct {
@@ -125,8 +128,11 @@ type Config struct {
 	Ext      ExtCfg      `json:"ext"`
 	Link     LinkCfg     `json:"link"` // 运行态长连接（车机 → 仪表）
 	// NavLeft 导航两张卡放左侧（默认右侧）。整组镜像，弹窗避让跟着实际侧别走。
-	NavLeft   bool `json:"navLeft"`
-	ShowClock bool `json:"showClock"` // 预留：左下角时钟
+	NavLeft bool `json:"navLeft"`
+	// LyricLeft 音乐卡默认放左侧（导航不显示时生效；导航显示时自动放对面）。
+	// 指针区分「旧配置缺字段」和「明确放右侧」：缺失按左。
+	LyricLeft *bool `json:"lyricLeft"`
+	ShowClock bool  `json:"showClock"` // 预留：左下角时钟
 }
 
 // LinkEnabled 长连接是否启用：字段缺失（旧 config.json）视为启用。
@@ -137,6 +143,8 @@ func (c Config) LinkEnabled() bool {
 // popupHide / lyricScroll：字段缺失（旧车机 APK 写的 config.json）按开处理。
 func (f FeatureCfg) popupHide() bool   { return f.PopupHide == nil || *f.PopupHide }
 func (f FeatureCfg) lyricScroll() bool { return f.LyricScroll == nil || *f.LyricScroll }
+func (f FeatureCfg) lyricCard() bool   { return f.LyricCard == nil || *f.LyricCard }
+func (c Config) lyricLeft() bool       { return c.LyricLeft == nil || *c.LyricLeft }
 
 func boolPtr(b bool) *bool { return &b }
 
@@ -159,15 +167,17 @@ func defaultConfig() Config {
 			ChargeYield: true,
 			PopupHide:   boolPtr(true),
 			LyricScroll: boolPtr(true),
+			LyricCard:   boolPtr(true),
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
-		Zoom:     ZoomCfg{Speed: 60, Ms: 4000},
-		DayNight: "auto",
-		Layout:   LayoutCfg{DX: 0, DY: 0, Scale: 1},
-		LyricPos: LyricPosCfg{DX: 0, DY: 0},
-		Ext:      ExtCfg{TTLMs: 30000},
-		Link:     LinkCfg{Port: 9003},
+		Zoom:      ZoomCfg{Speed: 60, Ms: 4000},
+		DayNight:  "auto",
+		Layout:    LayoutCfg{DX: 0, DY: 0, Scale: 1},
+		LyricPos:  LyricPosCfg{DX: 0, DY: 0},
+		Ext:       ExtCfg{TTLMs: 30000},
+		Link:      LinkCfg{Port: 9003},
+		LyricLeft: boolPtr(true),
 	}
 }
 
@@ -330,6 +340,12 @@ func (c Config) mask() int {
 	if c.Features.lyricScroll() {
 		m |= 8388608
 	}
+	if c.Features.lyricCard() {
+		m |= 16777216
+	}
+	if c.lyricLeft() {
+		m |= 33554432
+	}
 	return m
 }
 
@@ -475,7 +491,10 @@ type statusDoc struct {
 	PopupMsR    int64  `json:"popupMsR"`
 	PopupWhy    string `json:"popupWhy"`
 	NavLeft     bool   `json:"navLeft"`
+	LyricLeft   bool   `json:"lyricLeft"`
 	LyricScroll bool   `json:"lyricScroll"`
+	LyricCard   bool   `json:"lyricCard"`
+	LyricSide   string `json:"lyricSide"`
 	Log         string `json:"log"`
 }
 
@@ -531,7 +550,10 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Charging:      charging,
 		Chg:           chgRaw,
 		NavLeft:       cfg.NavLeft,
+		LyricLeft:     cfg.lyricLeft(),
 		LyricScroll:   cfg.Features.lyricScroll(),
+		LyricCard:     cfg.Features.lyricCard(),
+		LyricSide:     lyricSideName(cfg, s),
 	}
 	if s.pop.L {
 		doc.PopupL = 1

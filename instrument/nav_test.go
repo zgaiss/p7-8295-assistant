@@ -81,6 +81,7 @@ func TestPopupHidesLyricByActualSide(t *testing.T) {
 	s.lyric = lyricSample()
 	cfg := defaultConfig()
 	cfg.Features.LyricBg = false
+	cfg.Features.LyricCard = boolPtr(false) // 本用例测旧版拖拽歌词
 
 	// 默认歌词在左半边 → 左侧弹窗隐藏。
 	s.pop = popupGate{L: true}
@@ -133,5 +134,75 @@ func TestPopupHideSwitchOff(t *testing.T) {
 	paintFrame(cv, cfg, s, true, 0, true)
 	if rectNonEmpty(cv, 1311, 553, 1815, 626) == 0 {
 		t.Fatal("关闭弹窗避让后不应隐藏导航")
+	}
+}
+
+func TestMusicCardAutoSide(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	if !lyricSideLeft(defaultConfig(), s) {
+		t.Fatal("导航在右时音乐卡应在左（对面）")
+	}
+	c := defaultConfig()
+	c.NavLeft = true
+	if lyricSideLeft(c, s) {
+		t.Fatal("导航在左时音乐卡应在右（对面）")
+	}
+	s.navOK = false
+	c = defaultConfig()
+	c.LyricLeft = boolPtr(false)
+	if lyricSideLeft(c, s) {
+		t.Fatal("导航不显示时应回默认右侧")
+	}
+	c.LyricLeft = boolPtr(true)
+	if !lyricSideLeft(c, s) {
+		t.Fatal("导航不显示时应回默认左侧")
+	}
+}
+
+func TestMusicCardRenderingAndPopup(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.lyricOK = true
+	s.lyric = lyricSample()
+	cfg := defaultConfig()
+
+	// 导航在右 → 音乐卡在左；右侧为空。
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	if rectNonEmpty(cv, 110, 458, 600, 590) == 0 {
+		t.Fatal("音乐卡应画在左侧")
+	}
+	if rectNonEmpty(cv, 1310, 460, 1800, 550) != 0 {
+		t.Fatal("导航在右时右侧不应有音乐卡")
+	}
+
+	// 导航在左 → 音乐卡自动到右。
+	c := defaultConfig()
+	c.NavLeft = true
+	cv = newCanvas()
+	paintFrame(cv, c, s, true, 0, true)
+	if rectNonEmpty(cv, 1310, 460, 1800, 550) == 0 {
+		t.Fatal("导航在左时音乐卡应在右")
+	}
+
+	// 左侧弹窗收起左侧音乐卡。
+	s.pop = popupGate{L: true}
+	cv = newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	if rectNonEmpty(cv, 110, 458, 600, 590) != 0 {
+		t.Fatal("左侧弹窗应收起左侧音乐卡")
+	}
+}
+
+func TestMusicCardNoLyricsPlaceholder(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.lyricOK = true
+	s.lyric = lyricInfo{title: "歌名", artist: "歌手", playing: true}
+	cv := newCanvas()
+	paintFrame(cv, defaultConfig(), s, true, 0, true)
+	if rectNonEmpty(cv, 110, 458, 600, 590) == 0 {
+		t.Fatal("有歌名无 LRC 也应画音乐卡占位")
 	}
 }

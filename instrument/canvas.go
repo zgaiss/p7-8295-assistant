@@ -787,53 +787,6 @@ func (c *canvas) shadeVGrad(x0, y0, x1, y1 float64, f0, f1 float64) {
 	c.dirty.add(x0, y0, x1, y1)
 }
 
-// shadeVProfile 一次遍历完成"上暗—中间—下暗"的分区压暗。
-//
-// 三次 shadeVGrad 要扫三遍全屏（每次 138 万像素），仪表上没必要。
-// 这里用三段锚点（0~18% 从 topF 过渡到 midF，18%~70% 保持 midF，
-// 70%~100% 过渡到 botF），一次扫完。
-func (c *canvas) shadeVProfile(x0, y0, x1, y1 float64, topF, midF, botF float64) {
-	x0, y0, x1, y1 = x0+c.ox, y0+c.oy, x1+c.ox, y1+c.oy
-	b := image.Rect(round(x0), round(y0), round(x1), round(y1)).Intersect(c.img.Bounds())
-	if b.Empty() {
-		return
-	}
-	stride := c.img.Bounds().Dx()
-	h := float64(b.Dy())
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		t := 0.0
-		if h > 0 {
-			t = (float64(y-b.Min.Y) + 0.5) / h
-		}
-		var f float64
-		switch {
-		case t < 0.18:
-			f = topF + (midF-topF)*(t/0.18)
-		case t > 0.70:
-			f = midF + (botF-midF)*((t-0.70)/0.30)
-		default:
-			f = midF
-		}
-		if f >= 1 {
-			continue
-		}
-		if f < 0 {
-			f = 0
-		}
-		row := (y - b.Min.Y) * stride
-		for x := b.Min.X; x < b.Max.X; x++ {
-			o := (row + (x - b.Min.X)) * 4
-			if c.img.Pix[o+3] == 0 {
-				continue
-			}
-			c.img.Pix[o] = uint8(float64(c.img.Pix[o]) * f)
-			c.img.Pix[o+1] = uint8(float64(c.img.Pix[o+1]) * f)
-			c.img.Pix[o+2] = uint8(float64(c.img.Pix[o+2]) * f)
-		}
-	}
-	c.dirty.add(x0, y0, x1, y1)
-}
-
 // shadeHGrad 水平方向的"压暗"（左边深、右边浅），用法同 shadeVGrad。
 // 充电页左侧要放大数字和状态文字，动画亮部会顶掉文字，所以先横向压一道。
 func (c *canvas) shadeHGrad(x0, y0, x1, y1 float64, f0, f1 float64) {

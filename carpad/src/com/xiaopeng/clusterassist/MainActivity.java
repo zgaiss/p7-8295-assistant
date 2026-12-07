@@ -630,6 +630,16 @@ public class MainActivity extends Activity {
                 new Setter() { @Override public void set(boolean v) { prefs.popupHide = v; } }));
 
         p.addView(ui.group("歌词显示位置"));
+        p.addView(toggle("底部音乐卡", "默认开",
+                "歌词放进底部左/右音乐卡：歌名·歌手 + 三行歌词；没有 LRC 时显示「暂时没有歌词」，不会整块消失。\n"
+                        + "卡位自动：导航卡显示时放导航对面；导航不显示时用下面的「音乐卡默认左侧」。\n"
+                        + "关掉回到旧版左上角可拖拽歌词块（歌词位置页仍然可用）。",
+                prefs.lyricCard,
+                new Setter() { @Override public void set(boolean v) { prefs.lyricCard = v; } }));
+        p.addView(toggle("音乐卡默认左侧", "",
+                "只在导航卡不显示、且「底部音乐卡」打开时生效；导航卡显示时自动放导航对面。",
+                prefs.lyricLeft,
+                new Setter() { @Override public void set(boolean v) { prefs.lyricLeft = v; } }));
         p.addView(toggle("歌词滚动", "默认开",
                 "左上角歌词改为三行滚动：上一行 / 当前行 / 下一行；前进一行时 220ms 上滑，当前行超宽时跑马灯。\n"
                         + "关掉恢复旧版静态布局（歌名 + 当前行 + 下一行预览，长句换行/截断）。底部歌词不受影响。",
@@ -820,9 +830,8 @@ public class MainActivity extends Activity {
                     }
                 })
         ));
-        p.addView(ui.hint("说明：本页只调「歌词显示在下方」关闭时的左上角歌词。"
-                + "若已打开「显示内容 → 歌词显示在下方」，请关掉它再看效果；"
-                + "底部歌词位置固定，不受本页影响。"));
+        p.addView(ui.hint("说明：本页只调旧版左上角歌词。若「显示内容 → 底部音乐卡」开着，"
+                + "歌词在底部左/右卡位自动切换，本页位置不生效；关掉音乐卡后才回到这里调位置。"));
         applyLyricLockUi();
         return p;
     }

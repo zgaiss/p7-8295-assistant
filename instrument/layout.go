@@ -101,6 +101,14 @@ const (
 	navCardY  = 553.0
 	navCardX1 = 1311.0
 	navCardX2 = 1614.0
+
+	// 底部音乐卡（歌词卡）：卡位与参考项目 P7ClusterAssist v1.2.294 对齐——
+	// 490×132，左 x110–600 / 右 x1310–1800，y458–590。
+	musicCardW  = 490.0
+	musicCardH  = 132.0
+	musicCardY  = 458.0
+	musicCardXL = 110.0
+	musicCardXR = 1310.0
 )
 
 // navCardXs 两张导航卡的水平位置。右侧是原厂/旧版位置；左侧整组镜像，

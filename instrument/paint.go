@@ -198,9 +198,11 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	}
 	paintTrafficLight(cv, cfg, s, park, night, applyT)
 	// 歌词卡按实际拖动位置判侧；底部居中模式在屏幕中下，不参与避让。
+	// 音乐卡模式自动左右；旧模式按拖动位置。两种模式都用同一个判侧函数，
+	// 保证"卡在左、右侧弹窗却把它收了"不会发生。
 	hideLyric := false
-	if !cfg.Features.LyricBottom {
-		if lyricOnLeft(cfg) {
+	if cfg.Features.lyricCard() || !cfg.Features.LyricBottom {
+		if lyricSideLeft(cfg, s) {
 			hideLyric = hideL
 		} else {
 			hideLyric = hideR
@@ -752,11 +754,172 @@ func lyricPal(night bool) lyricPalette {
 	}
 }
 
-// lyricOnLeft 歌词块是否位于屏幕左半边（按拖动位置 + 缩放后的实际中心算）。
-// 弹窗避让跟着实际位置走：用户把歌词拖到右边，右侧弹窗就该收它。
+// lyricOnLeft 旧版可拖拽歌词块是否位于屏幕左半边。
 func lyricOnLeft(cfg Config) bool {
 	centerX := cfg.LyricPos.DX + lyricBoxW*cfg.LyricPos.Scale/2
 	return centerX < frameW/2
+}
+
+// navCardVisible 当前导航卡是否真的在画（数据有效且未被同侧弹窗收起）。
+func navCardVisible(cfg Config, s snapshot) bool {
+	if !cfg.Features.Nav || !s.navOK {
+		return false
+	}
+	if cfg.NavLeft {
+		return !s.pop.L
+	}
+	return !s.pop.R
+}
+
+// lyricSideLeft 歌词/音乐卡实际放在哪一侧。
+//
+//   - 音乐卡模式（默认）：导航卡在画时自动放到导航对面；导航不在画时用「音乐卡默认左/右」。
+//   - 旧版模式：沿用拖动位置判侧。
+//
+// 弹窗避让必须用同一个结果，否则会出现"卡在左、右侧弹窗却把它收了"。
+func lyricSideLeft(cfg Config, s snapshot) bool {
+	if !cfg.Features.lyricCard() {
+		return lyricOnLeft(cfg)
+	}
+	if navCardVisible(cfg, s) {
+		return !cfg.NavLeft
+	}
+	return cfg.lyricLeft()
+}
+
+func lyricSideName(cfg Config, s snapshot) string {
+	if lyricSideLeft(cfg, s) {
+		return "left"
+	}
+	return "right"
+}
+
+// fillMusicCardBg 卡片底：直接沿用 main 的歌词卡做法——bgmap 逐点取原厂底图色值
+// 并做 565 抖动，取不到底图才退回固定色。
+//
+// 不加任何压暗/提亮/描边：取色结果和底图逐点一致，实车上就是"完全融入周边环境"，
+// 看不出卡片边界（#11 实车校验过 8px 窗口平均偏差 ≤0.8 级）。
+func (cv *canvas) fillMusicCardBg(x0, y0, x1, y1, r float64, fallback color.RGBA, night bool) {
+	if !cv.fillLyricBg(x0, y0, x1, y1, r, night) {
+		cv.fillRoundRectAA(x0, y0, x1, y1, r, fallback)
+	}
+}
+
+// paintMusicCard 底部音乐卡：歌名/歌手一行小字 + 三行歌词（或占位）。
+//
+// 版式对齐参考项目 P7ClusterAssist v1.2.294：
+//
+//	卡片 490×132，左 x110–600 / 右 x1310–1800，y458–590；
+//	歌词三行基线 487 / 529 / 571（行距 42），当前行 30、上下行 24；
+//	歌名·歌手放在卡片正上方一行（参考项目把它放在屏幕顶部，这里贴着卡片，避免
+//	和中间车模区域抢位置）。
+func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
+	cur := strings.TrimSpace(s.lyric.cur)
+	next := strings.TrimSpace(s.lyric.next)
+	title := strings.TrimSpace(s.lyric.title)
+	artist := strings.TrimSpace(s.lyric.artist)
+	if cur == "" && next == "" && title == "" && artist == "" {
+		return
+	}
+
+	left := lyricSideLeft(cfg, s)
+	x0 := musicCardXR
+	if left {
+		x0 = musicCardXL
+	}
+	x1 := x0 + musicCardW
+	y0, y1 := musicCardY, musicCardY+musicCardH
+
+	p := lyricPal(night)
+	fill := lyricBgDay
+	if night {
+		fill = lyricBgNight
+	}
+	cv.fillMusicCardBg(x0, y0, x1, y1, 14, fill, night)
+
+	meta := title
+	if artist != "" {
+		if meta != "" {
+			meta += " · " + artist
+		} else {
+			meta = artist
+		}
+	}
+	var at float64
+	var anim bool
+	if cfg.Features.lyricScroll() {
+		at, anim = updateLyricRoll(cur, next, meta, time.Now())
+	} else {
+		updateLyricRollStatic(cur, next, meta, time.Now())
+		at, anim = 1, false
+	}
+
+	const (
+		pad     = 22.0
+		pitch   = 42.0  // 参考项目的三行行距
+		baseY   = 487.0 // 三行窗口顶=上一行基线；当前行 529、下一行 571
+		titleY  = musicCardY - 12
+		titleFS = 20.0
+		curFS   = 30.0
+		sideFS  = 24.0
+	)
+	maxW := musicCardW - 2*pad
+	cx := x0 + musicCardW/2
+
+	if meta != "" {
+		if t, sz := fitLyricLine(meta, titleFS, maxW); t != "" {
+			cv.drawLyricText(t, cx, titleY, sz, p.dim, 0, 0)
+		}
+	}
+
+	// 文字裁剪到卡片内部（上下也裁），换行滚动时旧行不会越出卡片。
+	cv.setClip(x0+pad, y0, x1-pad, y1)
+	defer cv.clearClip()
+
+	if cur == "" {
+		// 有音乐但这一首没有 LRC：占位，不整块消失。
+		if t, sz := fitLyricLine("暂时没有歌词", sideFS, maxW); t != "" {
+			cv.drawLyricText(t, cx, baseY, sz, p.dim, 0, 0)
+		}
+		return
+	}
+
+	rows := lyricRows(at, anim)
+	now := time.Now()
+	for _, row := range rows {
+		if !row.live || row.yAt < -0.4 || row.yAt > 2.4 {
+			continue
+		}
+		text := strings.TrimSpace(row.text)
+		if text == "" {
+			continue
+		}
+		size := sideFS
+		col := p.dim
+		if !anim {
+			if row.role == 1 {
+				size, col = curFS, p.accent
+			}
+		} else {
+			switch row.role {
+			case 0:
+				size = curFS + (sideFS-curFS)*at
+				col = mixColor(p.accent, p.dim, at)
+			case 1:
+				size = sideFS + (curFS-sideFS)*at
+				col = mixColor(p.dim, p.accent, at)
+			}
+		}
+		y := baseY + row.yAt*pitch
+		if row.role == 1 && !anim && lyricTextWidth(text, size) > maxW {
+			off := lyricMarqueeOffset(lyricTextWidth(text, size), maxW, lyrRoll.lineStart, now)
+			cv.drawLyricText(text, x0+pad-off, y, size, col, 1, 0)
+			continue
+		}
+		if t, sz := fitLyricLine(text, size, maxW); t != "" {
+			cv.drawLyricText(t, cx, y, sz, col, 0, 0)
+		}
+	}
 }
 
 // lyricTextWidth 与 drawLyricText 用同一把字体测量，保证跑马灯/省略号判宽一致。
@@ -922,6 +1085,20 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 		return
 	}
 	cur := strings.TrimSpace(s.lyric.cur)
+	next := strings.TrimSpace(s.lyric.next)
+	title := strings.TrimSpace(s.lyric.title)
+	artist := strings.TrimSpace(s.lyric.artist)
+	if cur == "" && title == "" && artist == "" {
+		return
+	}
+	// 音乐卡模式：底部左/右卡位，自动跟随导航对面。
+	if cfg.Features.lyricCard() {
+		if cfg.Features.LyricHideOnPause && !s.lyric.playing {
+			return
+		}
+		paintMusicCard(cv, cfg, s, night)
+		return
+	}
 	if cur == "" {
 		return
 	}
@@ -977,7 +1154,7 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 	gap := 16.0 * k // 块间间距
 
 	// 歌名 + 歌手
-	title := strings.TrimSpace(s.lyric.title)
+	title = strings.TrimSpace(s.lyric.title)
 	if artist := strings.TrimSpace(s.lyric.artist); artist != "" {
 		if title != "" {
 			title += " · " + artist
@@ -985,7 +1162,7 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 			title = artist
 		}
 	}
-	next := strings.TrimSpace(s.lyric.next)
+	next = strings.TrimSpace(s.lyric.next)
 
 	// 优先级：当前歌词行 > 歌名 > 下一行预览。
 	// 先按"歌名 1 行 + 当前行 N 行(N≤2)"排预算，确保这两项完整显示；剩下的才给下一行。
