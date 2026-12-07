@@ -810,7 +810,7 @@ func (cv *canvas) fillMusicCardBg(x0, y0, x1, y1, r float64, fallback color.RGBA
 // 版式对齐参考项目 P7ClusterAssist v1.2.294：
 //
 //	卡片 490×132，左 x110–600 / 右 x1310–1800，y458–590；
-//	歌词三行基线 487 / 529 / 571（行距 42），当前行 30、上下行 24；
+//	歌词三行基线 487 / 529 / 571（行距 42），当前行 34、上下行 26；
 //	歌名·歌手放在卡片正上方一行（参考项目把它放在屏幕顶部，这里贴着卡片，避免
 //	和中间车模区域抢位置）。
 func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
@@ -859,9 +859,9 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 		pitch   = 42.0  // 参考项目的三行行距
 		baseY   = 487.0 // 三行窗口顶=上一行基线；当前行 529、下一行 571
 		titleY  = musicCardY - 12
-		titleFS = 20.0
-		curFS   = 30.0
-		sideFS  = 24.0
+		titleFS = 23.0 // 沿用 2.22.4 的字号（参考项目是 24/30，实车看着偏小）
+		curFS   = 34.0
+		sideFS  = 26.0
 	)
 	maxW := musicCardW - 2*pad
 	cx := x0 + musicCardW/2
