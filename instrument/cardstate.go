@@ -34,6 +34,12 @@ const (
 	cardSensor  = 5
 )
 
+// 原厂持久属性名：值由 /usr/bin/getprop 读取，文件事件由 cardwatch_linux.go 监听。
+const (
+	cardPropLeft  = "persist.hmi.left_card"
+	cardPropRight = "persist.hmi.right_card"
+)
+
 var (
 	// 变量而不是常量：主机单测可以临时指向假 getprop。
 	cardPropPath    = "/usr/bin/getprop"
@@ -108,8 +114,9 @@ func (c oemCards) ageMs(now time.Time) int64 {
 	return now.Sub(c.At).Milliseconds()
 }
 
-// wakeCardRead 让读取循环尽快重读两侧。切卡菜单关闭/按键后原厂才写回，
-// 读取循环自己会再延迟 250ms。
+// wakeCardRead 让读取循环尽快重读两侧。调用方包括 /data/property 文件事件、
+// D-Bus 切卡键/菜单事件和 allcard 刷新；读取循环会立即读一次，再以 60ms 补读，
+// 因为按键事件可能早于属性落盘。
 func wakeCardRead() {
 	select {
 	case cardWake <- struct{}{}:
@@ -143,12 +150,12 @@ func (b *box) setOEMCards(l, r int) {
 	b.mu.Unlock()
 }
 
-// watchCards 启动先读一次，之后 2s 兜底轮询；切卡事件通过 cardWake 立即补读。
+// watchCards 启动先读一次；之后由属性文件 inotify、D-Bus 切卡事件和 1s 兜底共同驱动。
 // getprop 是同步 fork/exec，放独立 goroutine，绝不阻塞渲染主循环。
 func watchCards(b *box, lg *log.Logger, stop <-chan struct{}) {
 	read := func() (int, int) {
-		l, lok := readCardProp("persist.hmi.left_card")
-		r, rok := readCardProp("persist.hmi.right_card")
+		l, lok := readCardProp(cardPropLeft)
+		r, rok := readCardProp(cardPropRight)
 		if !lok {
 			l = cardUnknown
 		}
@@ -165,28 +172,46 @@ func watchCards(b *box, lg *log.Logger, stop <-chan struct{}) {
 			return
 		}
 		last = sig
-		lg.Printf("原厂卡片: 左=%s 右=%s", cardName(l), cardName(r))
+		lg.Printf("原厂卡片: 左=%s 右=%s @%s", cardName(l), cardName(r),
+			time.Now().Format("15:04:05.000"))
 	}
 
 	l, r := read()
 	logOnce(l, r)
+	lastL, lastR := l, r
 
-	tick := time.NewTicker(2 * time.Second)
+	// 属性文件事件是主路径；D-Bus 事件和 1s 轮询兜底（文件被替换/属性服务
+	// 不走 /data/property 的固件）。
+	stopWatch := watchCardProps(wakeCardRead)
+	defer stopWatch()
+
+	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {
 		select {
 		case <-stop:
 			return
 		case <-tick.C:
+			l, r = read()
+			logOnce(l, r)
+			lastL, lastR = l, r
 		case <-cardWake:
-			select {
-			case <-time.After(250 * time.Millisecond):
-			case <-stop:
-				return
+			// 事件可能早于属性落盘（切卡键按下时菜单还没选），先立刻读一次，
+			// 再以 60ms 补读不超过 6 次；文件事件随后到会再触发一轮。
+			for i := 0; i < 6; i++ {
+				l, r = read()
+				logOnce(l, r)
+				if l != lastL || r != lastR {
+					lastL, lastR = l, r
+					break
+				}
+				select {
+				case <-stop:
+					return
+				case <-time.After(60 * time.Millisecond):
+				}
 			}
 		}
-		l, r = read()
-		logOnce(l, r)
 	}
 }
 

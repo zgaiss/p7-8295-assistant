@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.22.13）
+# P7 仪表助手 · 源码（v2.22.14）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.13 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 165）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.14 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 166）。
 
 ---
 
@@ -281,8 +281,9 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       （`/usr/bin/getprop`，500ms 超时），按 0=地图、1=音乐、2=车况、3=能耗、4=里程 认卡位，
       5 是渲染态按未知处理。导航卡跟地图侧，音乐卡跟音乐侧；只有一侧已知时另一侧放对面；
       两侧都读不到/不是地图音乐时回退 `config.json` 的 `navLeft` / `lyricLeft`，不按默认值猜。
-      切卡菜单关闭（`host_icm_sync_signal` 的 `SyncProgress` 1→0）、切卡键 1081–1084 或
-      `host_icm_allcard_refrsh` 变化后延迟 250ms 重读两侧；平时 2s 兜底。
+      `/data/property/persist.hmi.*` 的 inotify 写入事件是主路径，属性落盘后立即重读；
+      切卡键 1081–1084、`host_icm_sync_signal`、`host_icm_allcard_refrsh` 变化再触发补读
+      （先立即读，再 60ms×6 补读，覆盖按键早于落盘）；平时 1s 兜底。
       **选中不等于可见**：`Card.Visible` 在 Kanzi 内，遮挡仍只按弹窗事件避让；胎压报警灯暂不参与（2.22.13 撤掉，左侧可正常显示）。
     - **导航卡左右**：实际侧别由上面的原厂卡片决定；两张卡整组镜像到左侧（x 106/409）或右侧（x 1311/1614）。
       读不到时 `config.json` 的 `navLeft` 作为回退。
@@ -368,6 +369,7 @@ instrument/
   popup.go         弹窗避让状态机（纯逻辑，可单测）
   popup_dbus.go    PropertiesChanged 订阅 + 500ms 轮询兜底
   cardstate.go     原厂左右卡 getprop 读取、侧别换算与切卡唤醒（只读）
+  cardwatch_linux.go  属性文件 inotify 事件源（Linux）
   lyric_roll.go    歌词三行滚动/换行动画/跑马灯纯计算
   link_logtap 相关：日志搬运在 tools/carprobe 的 LogTap.java（见第 12 条）
   ext.go           车机 ext → snapshot 的字段折算与时效（长连接与文件通道共用）
