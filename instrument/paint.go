@@ -868,10 +868,12 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 		pad     = 22.0
 		pitch   = 42.0  // 参考项目的三行行距
 		baseY   = 487.0 // 三行窗口顶=上一行基线；当前行 529、下一行 571
-		titleY  = musicCardY - 12
-		titleFS = 23.0 // 沿用 2.22.4 的字号（参考项目是 24/30，实车看着偏小）
-		curFS   = 34.0
-		sideFS  = 26.0
+		titleY  = 145.0 // 歌名·歌手放屏幕顶部（见下）
+		titleFS = 23.0  // 沿用 2.22.4 的字号（参考项目是 24/30，实车看着偏小）
+		// 歌名·歌手放屏幕顶部 y145（参考项目的位置）。放卡片正上方会和原厂播放条的
+		// 进度条/歌名那一行直接叠上（卡片在右时实车实测重叠），顶部这片区域是空的。
+		curFS  = 34.0
+		sideFS = 26.0
 	)
 	maxW := musicCardW - 2*pad
 	cx := x0 + musicCardW/2
