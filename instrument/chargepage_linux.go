@@ -6,20 +6,32 @@ package main
 // 单独拆到本文件，使 chargepage.go 的纯逻辑（状态推导、排版、预览渲染）
 // 能在 macOS / Windows 上编译，从而让 go test 与 render 预览在 PC 上可用。
 
-import "time"
+import (
+	"time"
+
+	"github.com/godbus/dbus/v5"
+)
 
 func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
 	var lightN, fullN int
 	statAt := time.Now()
+	var lastFull time.Time
+	prevOn, prevPlugged, prevDone := false, false, false
+	kicked := false
 	for {
-		// 每拍只读 4 个状态量；需要整页数据时才做约 30 次读取。
+		// 每拍只读 4 个状态量；整页采集按需 + 30 秒对账。
 		p := readChargeProbe(c)
 		b.applyChargeProbe(p, c.lg)
 		lightN++
-		if needFull, on := b.pollChargeLight(p); needFull {
+		needFull, on, plugged, done := b.pollChargeLight(p)
+		flip := on != prevOn || plugged != prevPlugged || done != prevDone
+		if needFull && (kicked || flip || lastFull.IsZero() || time.Since(lastFull) >= chgFullMS*time.Millisecond) {
 			b.pollChargePage(c, on)
+			lastFull = time.Now()
 			fullN++
 		}
+		kicked = false
+		prevOn, prevPlugged, prevDone = on, plugged, done
 		if d := time.Since(statAt); d >= 60*time.Second {
 			c.lg.Printf("充电采样: 近 %ds 轻探针 %d 次、整页 %d 次", int(d/time.Second), lightN, fullN)
 			lightN, fullN, statAt = 0, 0, time.Now()
@@ -28,10 +40,15 @@ func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-chargeKick:
+			kicked = true
 		case <-time.After(chgPollMS * time.Millisecond):
 		}
 	}
 }
+
+// chgFullMS 整页对账间隔：页面活跃（充电/完成/插枪）时每 30 秒读一次全量，
+// 其余数值由 PropertiesChanged 直接刷新、状态翻转立即补一次全量。
+const chgFullMS = 30000
 
 // chargeKick 事件唤醒：信号线程发现充电状态属性变化时发一个记号（多次合并成一拍），
 // 采集循环不等 1 秒节拍、立刻跑一拍。
@@ -64,11 +81,11 @@ func (b *box) chargeOnNow(p chargeProbe) bool {
 }
 
 // pollChargeLight 只读 4 个状态量的一拍：维持 on / 已插枪 / 完成判定并更新原始量。
-// 返回是否需要整页采集（约 30 次读取），以及本拍的 on 结论。
-func (b *box) pollChargeLight(p chargeProbe) (needFull, on bool) {
+// 返回是否需要整页采集（约 30 次读取），以及本拍的 on / 已插枪 / 完成态。
+func (b *box) pollChargeLight(p chargeProbe) (needFull, on, plugged, done bool) {
 	on = b.chargeOnNow(p)
-	plugged := p.okGun && p.gun >= gunPlugged
-	done := p.okMcu && p.mcu == mcuDone
+	plugged = p.okGun && p.gun >= gunPlugged
+	done = p.okMcu && p.mcu == mcuDone
 	b.mu.Lock()
 	ch := &b.s.chg
 	if p.okMcu {
@@ -87,7 +104,22 @@ func (b *box) pollChargeLight(p chargeProbe) (needFull, on bool) {
 		ch.pageOn = false
 	}
 	b.mu.Unlock()
-	return on || active || plugged || done, on
+	return on || active || plugged || done, on, plugged, done
+}
+
+// applyChargeSignal 把充电数值类信号合进快照：电流/电压/SOC 等不再等整页采集。
+// 状态量与故障标志仍由采集循环统一判定（见 chargeSignalValues 注释）。
+func (b *box) applyChargeSignal(sig *dbus.Signal) {
+	if sig == nil || len(sig.Body) < 2 {
+		return
+	}
+	props, ok := sig.Body[1].(map[string]dbus.Variant)
+	if !ok {
+		return
+	}
+	b.mu.Lock()
+	chargeSignalValues(&b.s.chg, props)
+	b.mu.Unlock()
 }
 
 func (b *box) pollChargePage(c *busCtx, on bool) {

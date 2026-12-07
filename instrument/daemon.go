@@ -440,6 +440,8 @@ func daemonMain() {
 				applySignal(&b.s, sig, b.cfg.BSDSrc == "bus")
 				b.mu.Unlock()
 				b.popupSignal(sig, time.Now())
+				// 电流/电压/SOC 等数值直接进快照，页面不必等整页采集。
+				b.applyChargeSignal(sig)
 				// 充电状态类属性变化 → 叫醒采集循环立即跑一拍，
 				// 插枪/开充/充满不必等 1 秒节拍。
 				if sigChargeState(sig) {
