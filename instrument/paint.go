@@ -373,7 +373,7 @@ func paintBottom(cv *canvas, cfg Config, s snapshot, P palette, night bool, appl
 		}
 		add(seg{fmt1(s.tripKwh), true, 1})
 		add(seg{" ", false, 0.6})
-		add(seg{"kWh/100km", false, 0.72})
+		add(seg{"kWh", false, 0.72})
 	}
 	total := 0.0
 	for _, sg := range segs {
@@ -402,7 +402,7 @@ func bottomValue(s snapshot, id string) (label, val, unit string, ok bool) {
 	case "tripAvg":
 		return "平均", fmtInt(s.tripAvg), "km/h", s.tripOK
 	case "tripKwh":
-		return "能耗", fmt1(s.tripKwh), "kWh/100km", s.tripOK
+		return "能耗", fmt1(s.tripKwh), "kWh", s.tripOK
 	case "soc":
 		return "电量", fmt.Sprintf("%.0f", s.soc), "%", s.socOK
 	case "range":
@@ -448,7 +448,7 @@ func paintBottomSlots(cv *canvas, cfg Config, s snapshot, P palette, applyT func
 	for _, sg := range segs {
 		total += measureWith(sg.text, sg.k*34, sg.w)
 	}
-	// 不论选了几项，一律以车模中心（tripCenter）居中；4 项带 kWh/100km 时
+	// 不论选了几项，一律以车模中心（tripCenter）居中；4 项带 kWh 时
 	// 整组等比缩小到左右两侧数据之间，不改成偏左的四列。
 	scale := 1.0
 	const maxW = 620.0
