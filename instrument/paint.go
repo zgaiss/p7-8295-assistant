@@ -925,7 +925,7 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 
 	const (
 		pad       = 22.0
-		midY      = 571.0 // 当前行基线：缩放时锚定这里，整体位置不上下漂
+		lyricTopY = 455.0 // 歌词区上边缘：与原厂专辑封面→进度条的间距对齐
 		basePitch = 56.0  // 1.0 倍时的三行行距
 		titleY    = 145.0 // 歌名·歌手放屏幕顶部（见下）
 		baseTitle = 30.0  // 1.0 倍歌名字号
@@ -934,10 +934,12 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 	)
 	k := lyricCardScale(cfg)
 	pitch := basePitch * k
-	baseY := midY - pitch // 上一行基线；当前行仍固定在 midY
 	titleFS := baseTitle * k
 	curFS := baseCur * k
 	sideFS := baseSide * k
+	// 缩放时以本帧第一条可见歌词为锚：其上边缘固定 lyricTopY，字号变大只向下长。
+	// 上一行尚未出现时不把空位留在顶部，避免和进度条的间距忽大忽小。
+	topAscent := ascentOf(fCJKFull, sideFS)
 	maxW := musicCardW - 2*pad
 	cx := x0 + musicCardW/2
 
@@ -954,12 +956,19 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 	if cur == "" {
 		// 有音乐但这一首没有 LRC：占位，不整块消失。
 		if t, sz := fitLyricLine("暂时没有歌词", sideFS, maxW); t != "" {
-			cv.drawLyricText(t, cx, baseY, sz, p.dim, 0, 0)
+			cv.drawLyricText(t, cx, lyricTopY+topAscent, sz, p.dim, 0, 0)
 		}
 		return
 	}
 
 	rows := lyricRows(at, anim)
+	minAt := 1.0
+	for _, row := range rows {
+		if row.live && strings.TrimSpace(row.text) != "" && row.yAt < minAt {
+			minAt = row.yAt
+		}
+	}
+	baseY := lyricTopY + topAscent - minAt*pitch
 	now := time.Now()
 	for _, row := range rows {
 		if !row.live || row.yAt < -0.4 || row.yAt > 2.4 {
@@ -986,12 +995,17 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 			}
 		}
 		y := baseY + row.yAt*pitch
-		if row.role == 1 && !anim && lyricTextWidth(text, size) > maxW {
+		// 只有开启滚动动画时才跑马灯；关闭动画时缩字号尽量显示全，仍放不下再省略。
+		if row.role == 1 && !anim && lyricTextWidth(text, size) > maxW && cfg.Features.lyricScroll() {
 			off := lyricMarqueeOffset(lyricTextWidth(text, size), maxW, lyrRoll.lineStart, now)
 			cv.drawLyricText(text, x0+pad-off, y, size, col, 1, 0)
 			continue
 		}
-		if t, sz := fitLyricLine(text, size, maxW); t != "" {
+		minRatio := 0.8
+		if row.role == 1 {
+			minRatio = 0.72
+		}
+		if t, sz := fitLyricLineScale(text, size, maxW, minRatio); t != "" {
 			cv.drawLyricText(t, cx, y, sz, col, 0, 0)
 		}
 	}
@@ -1189,12 +1203,6 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 		paintLyricBottom(cv, s, night)
 		return true
 	}
-	// 三行滚动（默认开）：上一行 / 当前行 / 下一行 + 换行上滑 + 当前行跑马灯。
-	if cfg.Features.lyricScroll() {
-		paintLyricScroll(cv, cfg, s, night)
-		return true
-	}
-
 	// 左上角歌词块的整体拖动位置（车机大屏「歌词位置」页设置）。
 	// 只在这段生效，defer 清零，绝不影响底部布局与同帧其它组件。
 	cv.ox, cv.oy = cfg.LyricPos.DX, cfg.LyricPos.DY

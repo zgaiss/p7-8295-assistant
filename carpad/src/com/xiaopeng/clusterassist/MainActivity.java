@@ -53,7 +53,10 @@ public class MainActivity extends Activity {
     private ScrollView pageConn, pageDisp, pageLyric, pageDebug, pageChg;
     private LinearLayout pageLog;
     private LyricPositionMap lyricMap;
-    private TextView tvLyricPos, tvLyricPosState, tvLyricScale, tvLyricCardScale, tvTlDiag;
+    private TextView tvLyricPos, tvLyricPosState, tvLyricSize, tvTlDiag;
+    private SeekBar sbLyricSize;
+    /** 同步滑杆时抑制 onProgressChanged，避免 setMax 的 0 进度把当前值写成 80% */
+    private boolean syncingLyricSize;
     /** 「恢复默认位置」按钮：锁定歌词位置时置灰，避免绕过锁定 */
     private TextView btnLyricReset;
     private TextView btnStart, btnStop;
@@ -160,7 +163,7 @@ public class MainActivity extends Activity {
 
         navConn = navItem("连接仪表", 0);
         navDisp = navItem("显示内容", 1);
-        navLyric = navItem("歌词位置", 4);
+        navLyric = navItem("歌词设置", 4);
         navChg = navItem("充电模式", 5);
         navDebug = navItem("调试模式", 2);
         navLog = navItem("运行日志", 3);
@@ -309,7 +312,7 @@ public class MainActivity extends Activity {
     }
 
     private void selectPage(int i) {
-        // 索引：0连接 1显示 2调试 3日志 4歌词位置 5充电模式。
+        // 索引：0连接 1显示 2调试 3日志 4歌词设置 5充电模式。
         View[] pages = {pageConn, pageDisp, pageDebug, pageLog, pageLyric, pageChg};
         for (int k = 0; k < pages.length; k++) {
             pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
@@ -590,10 +593,7 @@ public class MainActivity extends Activity {
         LinearLayout n1 = toggle("导航信息", "测试版", "导航时地图卡片在车标两侧显示剩余里程/时间与到达时间；位置可左可右", prefs.nav,
                 new Setter() { @Override public void set(boolean v) { prefs.nav = v; } });
         swNav = (PillSwitch) n1.getTag();
-        LinearLayout n2 = toggle("歌词", "", "显示当前歌词行（读取车机音乐 App 的 MediaSession，仅需通知使用权）", prefs.lyric,
-                new Setter() { @Override public void set(boolean v) { prefs.lyric = v; } });
-        swLyric = (PillSwitch) n2.getTag();
-        p.addView(ui.pair(n1, n2));
+        p.addView(ui.pair(n1, null));
         p.addView(toggle("导航卡放左侧", "左右切换",
                 "打开后两张导航卡整体镜像到仪表左下方（x 106 / 409）；关闭在原右侧（x 1311 / 1614）。\n"
                         + "弹窗避让会跟着实际侧别走：导航在左就只被左侧弹窗收起，在右就只被右侧弹窗收起。",
@@ -629,30 +629,67 @@ public class MainActivity extends Activity {
                 prefs.popupHide,
                 new Setter() { @Override public void set(boolean v) { prefs.popupHide = v; } }));
 
-        p.addView(ui.group("歌词显示位置"));
-        p.addView(toggle("底部音乐卡", "默认开",
-                "歌词放进底部左/右音乐卡：歌名·歌手 + 三行歌词；没有 LRC 时显示「暂时没有歌词」，不会整块消失。\n"
-                        + "卡位自动：导航卡显示时放导航对面；导航不显示时用下面的「音乐卡默认左侧」。\n"
-                        + "关掉回到旧版左上角可拖拽歌词块（歌词位置页仍然可用）。",
+        p.addView(ui.hint("没有有效胎压 / 胎温时整块不画，不会显示 0 或占位"));
+        return p;
+    }
+
+    // ---------------- 页 5：歌词设置（开关/大小/旧版位置） ----------------
+
+    private LinearLayout buildLyricPosPage() {
+        LinearLayout p = pageRoot();
+        p.addView(ui.pageHeader("歌词设置", pageChip()));
+
+        // ---- 1. 歌词开关与样式 ----
+        p.addView(ui.group("歌词显示"));
+        LinearLayout ly = toggle("歌词", "", "显示当前歌词行（读取车机音乐 App 的 MediaSession，仅需通知使用权）",
+                prefs.lyric,
+                new Setter() { @Override public void set(boolean v) { prefs.lyric = v; } });
+        swLyric = (PillSwitch) ly.getTag();
+        p.addView(ly);
+
+        p.addView(toggle("底部音乐卡", "推荐",
+                "歌词放在底部左/右音乐卡：歌名·歌手 + 三行歌词；没有 LRC 时显示「暂时没有歌词」。\n"
+                        + "卡位严格跟原厂音乐卡侧；关掉回到旧版左上角可拖拽歌词块。",
                 prefs.lyricCard,
-                new Setter() { @Override public void set(boolean v) { prefs.lyricCard = v; } }));
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.lyricCard = v;
+                    syncLyricSizeUi();
+                    refreshLyricPosState();
+                } }));
+
         p.addView(toggle("音乐卡默认左侧", "",
-                "只在两侧都选中音乐卡时做平局选择；其他情况严格跟原厂音乐卡侧。",
+                "只有两侧都选中原厂音乐卡、需要平局选择时才生效；其他情况严格跟原厂音乐卡侧。",
                 prefs.lyricLeft,
                 new Setter() { @Override public void set(boolean v) { prefs.lyricLeft = v; } }));
 
-        // 音乐卡字体大小：80%~130%，只缩字号/行距，当前行基线和卡片位置不变。
-        p.addView(ui.group("音乐卡字体大小"));
-        tvLyricCardScale = ui.hint("");
-        p.addView(tvLyricCardScale);
-        SeekBar sbCardScale = new SeekBar(this);
-        sbCardScale.setMax(10);
-        sbCardScale.setProgress(cardScaleToProgress(prefs.lyricCardScale));
-        sbCardScale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        p.addView(toggle("歌词滚动", "",
+                "歌词行前进时 220ms 上滑；当前行超宽时跑马灯。\n"
+                        + "关掉恢复静态三行（歌名 + 当前行 + 下一行预览）。",
+                prefs.lyricScroll,
+                new Setter() { @Override public void set(boolean v) { prefs.lyricScroll = v; } }));
+
+        // ---- 2. 一个“歌词大小”滑杆，按当前模式自动切到对应字段 ----
+        p.addView(ui.group("歌词大小"));
+        p.addView(ui.hint("底部音乐卡：80%~130%，只缩歌名/歌词字号和行距，卡片位置不变。\n"
+                + "旧版左上角：60%~180%，整块等比缩放，拖动范围会随之变化。"));
+        tvLyricSize = ui.hint("");
+        p.addView(tvLyricSize);
+        sbLyricSize = new SeekBar(this);
+        sbLyricSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
-                float k = progressToCardScale(prog);
-                prefs.lyricCardScale = k;
-                updateLyricCardScaleLabel(k);
+                if (syncingLyricSize) return;
+                boolean card = prefs.lyricCard;
+                float k;
+                if (card) {
+                    k = progressToCardScale(prog);
+                    prefs.lyricCardScale = k;
+                } else {
+                    k = progressToScale(prog);
+                    prefs.lyricScale = k;
+                    if (lyricMap != null) lyricMap.setScale(k);
+                    updateLyricPosLabel(prefs.lyricPosX, prefs.lyricPosY);
+                }
+                updateLyricSizeLabel();
                 if (fromUser) {
                     prefs.save(MainActivity.this);
                     schedulePush(260, false);
@@ -662,32 +699,49 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar sb) {
                 prefs.save(MainActivity.this);
                 schedulePush(120, false);
-                toast("音乐卡字体已设为 " + Math.round(prefs.lyricCardScale * 100) + "%");
+                toast((prefs.lyricCard ? "音乐卡字体" : "歌词大小") + "已设为 " + Math.round(
+                        (prefs.lyricCard ? prefs.lyricCardScale : prefs.lyricScale) * 100) + "%");
             }
         });
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = ui.dp(4);
-        p.addView(sbCardScale, clp);
-        updateLyricCardScaleLabel(prefs.lyricCardScale);
+        slp.topMargin = ui.dp(4);
+        p.addView(sbLyricSize, slp);
+        syncLyricSizeUi();
 
-        p.addView(toggle("歌词滚动", "默认开",
-                "左上角歌词改为三行滚动：上一行 / 当前行 / 下一行；前进一行时 220ms 上滑，当前行超宽时跑马灯。\n"
-                        + "关掉恢复旧版静态布局（歌名 + 当前行 + 下一行预览，长句换行/截断）。底部歌词不受影响。",
-                prefs.lyricScroll,
-                new Setter() { @Override public void set(boolean v) { prefs.lyricScroll = v; } }));
-        LinearLayout lb = toggle("歌词显示在下方", "二选一",
-                "关闭（默认）：歌词在仪表左上角，含歌名/歌手，三行；底部行程行正常显示。\n"
-                        + "打开：歌词移到仪表底部中央（原里程/平均/能耗的位置），显示两行歌词，"
-                        + "歌名/歌手改到歌词左侧上方的小字行；打开时会自动关闭"
-                        + "「里程 / 时间 / 平均车速 / 平均能耗」四个开关，底部中央区域完全让给歌词。"
-                        + "关掉本开关会恢复这四个开关原来的状态。",
+        // ---- 3. 旧版左上角歌词：位置/背景/对齐等 ----
+        p.addView(ui.group("旧版左上角歌词（关闭「底部音乐卡」后生效）"));
+        p.addView(ui.hint("底部音乐卡模式下歌词固定在原厂音乐卡位；下面这些只影响旧版左上角歌词。"));
+
+        p.addView(toggle("歌词背景", "", "在旧版歌词块后面加一层底色卡片，颜色跟随车机播放条，昼夜自动切换", prefs.lyricBg,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.lyricBg = v;
+                    prefs.save(MainActivity.this);
+                    schedulePush(120, false);
+                } }));
+
+        p.addView(toggle("歌词居中排布", "", "旧版块内文字水平居中；关掉则左对齐", prefs.lyricCenter,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.lyricCenter = v;
+                    prefs.save(MainActivity.this);
+                    schedulePush(120, false);
+                } }));
+
+        p.addView(toggle("暂停时隐藏歌词", "", "暂停或停止播放后旧版歌词整块不画；关掉则停在最后一句", prefs.lyricHideOnPause,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.lyricHideOnPause = v;
+                    prefs.save(MainActivity.this);
+                    schedulePush(120, false);
+                } }));
+
+        LinearLayout lb = toggle("歌词显示在下方", "旧版",
+                "只对旧版模式生效：打开后歌词移到仪表底部中央（原里程/平均/能耗的位置），显示两行歌词，"
+                        + "并自动关闭「里程/时间/平均车速/平均能耗」四个开关。",
                 prefs.lyricBottom,
                 new Setter() {
                     @Override public void set(boolean v) {
                         prefs.lyricBottom = v;
                         if (v) {
-                            // 记住开启前的状态，关闭时还原
                             tripBackup = (prefs.tripDist ? 1 : 0) | (prefs.tripTime ? 2 : 0)
                                     | (prefs.tripSpeed ? 4 : 0) | (prefs.tripKwh ? 8 : 0);
                             prefs.tripDist = false;
@@ -710,32 +764,9 @@ public class MainActivity extends Activity {
                 });
         swLyricBottom = (PillSwitch) lb.getTag();
         p.addView(ui.pair(lb, null));
-        p.addView(ui.hint("下方区域已做位置限制：两行歌词以屏幕中央为轴、宽度不超过 700px，"
-                + "落在仪表底部带内；歌名/歌手显示在歌词左侧上方的小字行。"
-                + "歌词过长会自动缩小字号、仍超则截断，不会压到左侧电瓶/车内温度或右下导航卡。"));
-
-        p.addView(ui.hint("没有有效胎压 / 胎温时整块不画，不会显示 0 或占位"));
-        return p;
-    }
-
-    // ---------------- 页 5：歌词位置（大画布拖动，仅作用于左上角歌词） ----------------
-
-    private LinearLayout buildLyricPosPage() {
-        LinearLayout p = pageRoot();
-        p.addView(ui.pageHeader("歌词位置", pageChip()));
-
-        p.addView(ui.group("在仪表上拖动歌词（左上角三行歌词）"));
-        p.addView(ui.hint("在下面的画布上按住绿色歌词框拖动，就是歌词在仪表上的位置。"
-                + "画布按仪表 1920 × 720 等比显示；车机屏只负责设置，画面在仪表上。"
-                + "范围已做吸附：歌词块不会被拖出仪表屏幕。"));
-
-        tvLyricPosState = ui.hint("");
-        tvLyricPosState.setTextColor(ui.tagWarn);
-        p.addView(tvLyricPosState);
 
         // 锁定位置：调好之后，翻设置页时手指在画布上滑一下就会把歌词挪走，且当场推到仪表。
-        // 这个开关只关掉"改位置"的入口，仪表上照常显示；纯车机端状态，不写进 config.json。
-        p.addView(toggle("锁定歌词位置", "", "锁定后无法在下方画布上拖动歌词，防止翻页时误触；仪表显示不受影响", prefs.lyricLock,
+        p.addView(toggle("锁定歌词位置", "", "锁定后无法在下方画布上拖动旧版歌词，防止翻页时误触；仪表显示不受影响", prefs.lyricLock,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.lyricLock = v;
                     if (lyricMap != null) lyricMap.setLocked(v);
@@ -744,68 +775,12 @@ public class MainActivity extends Activity {
                     toast(v ? "歌词位置已锁定，画布不可拖动" : "歌词位置已解锁，可以拖动");
                 } }));
 
-        // 背景卡片：颜色取自车机中控「正在播放条」下方那层（夜 #191A1F / 昼 #DFE3EB），
-        // 仪表端按当前昼夜自动挑，用户不用管。
-        p.addView(toggle("歌词背景", "", "在歌词块后面加一层底色卡片，颜色跟随车机播放条，昼夜自动切换", prefs.lyricBg,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.lyricBg = v;
-                    prefs.save(MainActivity.this);
-                    schedulePush(120, false);
-                } }));
+        p.addView(ui.hint("下面画布只调整旧版左上角歌词的位置；底部音乐卡位置固定，不需要拖动。"));
+        tvLyricPosState = ui.hint("");
+        tvLyricPosState.setTextColor(ui.tagWarn);
+        p.addView(tvLyricPosState);
 
-        // 居中排布：块内文字在限宽区域内水平居中（块本身位置不变）
-        p.addView(toggle("歌词居中排布", "", "块内文字水平居中；关掉则左对齐（左侧强调竖条只在左对齐时显示）", prefs.lyricCenter,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.lyricCenter = v;
-                    prefs.save(MainActivity.this);
-                    schedulePush(120, false);
-                } }));
-
-        // 暂停隐藏：暂停/停止播放时整块不画（默认关——暂停后停在最后一句更常见）
-        p.addView(toggle("暂停时隐藏歌词", "", "暂停或停止播放后整块歌词不再显示；关掉则停在最后一句", prefs.lyricHideOnPause,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.lyricHideOnPause = v;
-                    prefs.save(MainActivity.this);
-                    schedulePush(120, false);
-                } }));
-
-        // 整体大小：0.6 ~ 1.8 共 25 档（步进 0.05）。改这里会同时缩字号、行高、间距，
-        // 预览画布的包围盒和可拖动范围也跟着变（放大后块更大、可达范围更小）。
-        p.addView(ui.group("歌词整体大小"));
-        tvLyricScale = ui.hint("");
-        p.addView(tvLyricScale);
-        SeekBar sbScale = new SeekBar(this);
-        sbScale.setMax(24);
-        sbScale.setProgress(scaleToProgress(prefs.lyricScale));
-        sbScale.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
-                float k = progressToScale(prog);
-                prefs.lyricScale = k;
-                if (lyricMap != null) lyricMap.setScale(k);
-                updateLyricScaleLabel(k);
-                updateLyricPosLabel(prefs.lyricPosX, prefs.lyricPosY);
-                if (fromUser) {
-                    prefs.save(MainActivity.this);
-                    schedulePush(260, false);   // 拖动过程中限速推送，松手再推一次最终值
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar sb) { }
-            @Override public void onStopTrackingTouch(SeekBar sb) {
-                prefs.save(MainActivity.this);
-                schedulePush(120, false);
-                toast("歌词大小已设为 " + String.format(java.util.Locale.ROOT, "%.0f%%", prefs.lyricScale * 100));
-            }
-        });
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = ui.dp(4);
-        p.addView(sbScale, slp);
-        updateLyricScaleLabel(prefs.lyricScale);
-
-        // 大画布：按 8:3（1920:720）比例，宽度取大屏内容区可调的较大值，触摸热区大
         lyricMap = new LyricPositionMap(this);
-        // 画布尺寸见 applyLyricMapSize()：必须落在内容区可用宽度内，
-        // 且全屏 ↔ 分屏切换后要按新宽度重算
         int[] ms = lyricMapSize();
         int mapW = ms[0], mapH = ms[1];
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(mapW, mapH);
@@ -823,7 +798,7 @@ public class MainActivity extends Activity {
                 updateLyricPosLabel(x, y);
                 if (!dragging) {
                     prefs.save(MainActivity.this);
-                    schedulePush(150, false);   // 松手即推到仪表，立即生效
+                    schedulePush(150, false);
                     toast("歌词位置已设为 X" + x + " Y" + y);
                 }
             }
@@ -835,9 +810,8 @@ public class MainActivity extends Activity {
 
         p.addView(ui.sep());
         p.addView(ui.buttonRow(
-                btnLyricReset = ui.button("恢复默认位置", false, new View.OnClickListener() {
+                btnLyricReset = ui.button("恢复默认位置/大小", false, new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        // 锁定的意义就是"位置改不了"，这个按钮也必须让路，否则一下就绕过去了
                         if (prefs.lyricLock) {
                             toast("歌词位置已锁定，先在上方关掉「锁定歌词位置」");
                             return;
@@ -845,13 +819,16 @@ public class MainActivity extends Activity {
                         prefs.lyricPosX = 0;
                         prefs.lyricPosY = 0;
                         prefs.lyricScale = 1f;
-                        if (sbScale != null) sbScale.setProgress(scaleToProgress(1f));
-                        updateLyricScaleLabel(1f);
+                        prefs.lyricCardScale = 1f;
+                        syncLyricSizeUi();
                         prefs.save(MainActivity.this);
-                        if (lyricMap != null) lyricMap.setPos(0, 0);
+                        if (lyricMap != null) {
+                            lyricMap.setScale(1f);
+                            lyricMap.setPos(0, 0);
+                        }
                         updateLyricPosLabel(0, 0);
                         schedulePush(150, false);
-                        toast("歌词位置已恢复默认（左上角）");
+                        toast("歌词位置和大小已恢复默认");
                     }
                 }),
                 ui.button("推送到仪表", true, new View.OnClickListener() {
@@ -861,13 +838,11 @@ public class MainActivity extends Activity {
                     }
                 })
         ));
-        p.addView(ui.hint("说明：本页只调旧版左上角歌词。若「显示内容 → 底部音乐卡」开着，"
-                + "歌词在底部左/右卡位自动切换，本页位置不生效；关掉音乐卡后才回到这里调位置。"));
         applyLyricLockUi();
         return p;
     }
 
-    /** 锁定态联动：「恢复默认位置」按钮置灰，避免用这个入口绕过锁定改位置 */
+    /** 锁定态联动：「恢复默认位置/大小」按钮置灰，避免用这个入口绕过锁定改位置 */
     private void applyLyricLockUi() {
         if (btnLyricReset == null) return;
         btnLyricReset.setEnabled(!prefs.lyricLock);
@@ -936,12 +911,6 @@ public class MainActivity extends Activity {
         return 0.8f + p * 0.05f;
     }
 
-    private void updateLyricCardScaleLabel(float k) {
-        if (tvLyricCardScale != null) {
-            tvLyricCardScale.setText("当前：" + Math.round(k * 100) + "%（80%–130%，歌名/歌词/行距等比缩放；卡片位置不变）");
-        }
-    }
-
     /** 0.6 ~ 1.8 映射到 0 ~ 24，步进 0.05 */
     private static int scaleToProgress(float k) {
         if (k <= 0) k = 1f;
@@ -954,20 +923,38 @@ public class MainActivity extends Activity {
         return 0.6f + p * 0.05f;
     }
 
-    private void updateLyricScaleLabel(float k) {
-        if (tvLyricScale != null) {
-            tvLyricScale.setText("当前大小：" + Math.round(k * 100) + "%"
-                    + "（100% = 原始；范围 60%~180%。放大后歌词块占位更大，可拖动范围相应变小）");
+    private void syncLyricSizeUi() {
+        if (sbLyricSize == null) return;
+        boolean card = prefs.lyricCard;
+        syncingLyricSize = true;
+        try {
+            sbLyricSize.setMax(card ? 10 : 24);
+            sbLyricSize.setProgress(card ? cardScaleToProgress(prefs.lyricCardScale)
+                    : scaleToProgress(prefs.lyricScale));
+        } finally {
+            syncingLyricSize = false;
         }
+        updateLyricSizeLabel();
+    }
+
+    private void updateLyricSizeLabel() {
+        if (tvLyricSize == null) return;
+        boolean card = prefs.lyricCard;
+        float k = card ? prefs.lyricCardScale : prefs.lyricScale;
+        tvLyricSize.setText("当前：" + Math.round(k * 100) + "%（"
+                + (card ? "底部音乐卡，80%~130%" : "旧版左上角，60%~180%") + "）");
     }
 
     private void refreshLyricPosState() {
         if (tvLyricPosState == null) return;
-        if (prefs.lyricBottom) {
-            tvLyricPosState.setText("⚠ 当前「歌词显示在下方」已开启：本页位置不生效，请先到「显示内容」页关掉它。");
+        if (prefs.lyricCard) {
+            tvLyricPosState.setText("● 底部音乐卡已开启：位置固定为原厂音乐卡位，本页画布只调旧版左上角歌词。");
+            tvLyricPosState.setTextColor(ui.tagWarn);
+        } else if (prefs.lyricBottom) {
+            tvLyricPosState.setText("⚠ 当前「歌词显示在下方」已开启：本页位置不生效，请先关掉本页的「歌词显示在下方」。");
             tvLyricPosState.setTextColor(ui.tagWarn);
         } else if (!prefs.lyric) {
-            tvLyricPosState.setText("⚠ 当前「歌词」开关已关闭：仪表不显示歌词，请在「显示内容」页打开。");
+            tvLyricPosState.setText("⚠ 当前「歌词」开关已关闭：仪表不显示歌词，请在本页打开「歌词」。");
             tvLyricPosState.setTextColor(ui.tagWarn);
         } else if (prefs.lyricLock) {
             tvLyricPosState.setText("● 歌词已开启，位置已锁定：下方画布不可拖动，关掉「锁定歌词位置」即可调整。");
