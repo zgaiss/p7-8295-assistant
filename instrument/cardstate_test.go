@@ -369,3 +369,20 @@ func TestLyricCardScale(t *testing.T) {
 		t.Fatal("缩放不应把卡片/文字移出原卡位")
 	}
 }
+
+// 关闭弹窗避让时：导航照常显示，音乐卡仍放导航对面，不能因 s.pop 把导航判成隐藏。
+func TestPopupHideOffKeepsMusicOpposite(t *testing.T) {
+	s := sampleSnapshot()
+	s.cards = testCards(0, 1) // 地图左、音乐右
+	s.navOK = true
+	s.pop = popupGate{L: true}
+	cfg := defaultConfig()
+	off := false
+	cfg.Features.PopupHide = &off
+	if !navCardVisible(cfg, s) {
+		t.Fatal("关闭弹窗避让后导航应视为可见")
+	}
+	if lyricSideLeft(cfg, s) {
+		t.Fatal("音乐卡应保持在导航对面（右）")
+	}
+}

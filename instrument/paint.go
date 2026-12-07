@@ -803,6 +803,11 @@ func navCardVisible(cfg Config, s snapshot) bool {
 	if !ok {
 		return false
 	}
+	// 关闭「弹窗避让」时 paintFrame 不收起卡片，侧别判断也不能把导航当成已隐藏，
+	// 否则音乐卡会挪到导航上重叠。
+	if !cfg.Features.popupHide() {
+		return true
+	}
 	if left {
 		return !s.pop.L
 	}
