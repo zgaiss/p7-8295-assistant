@@ -258,9 +258,90 @@ func (c *busCtx) currentSig() chan *dbus.Signal {
 	return c.sig
 }
 
+// propField 取属性值里的业务字段。
+//
+// ECluster 的属性是 (ii?x)/(iiadx) 结构：D-Bus 里是 struct，godbus 解成
+// []interface{}{标志1, 标志2, 业务值, 时间戳}，真正的值在下标 2。
+// 少数属性直接是标量，原样返回。
+func propField(v dbus.Variant) (any, bool) {
+	x := v.Value()
+	if arr, ok := x.([]interface{}); ok {
+		if len(arr) < 3 {
+			return nil, false
+		}
+		return arr[2], true
+	}
+	return x, true
+}
+
+func asInt32(a any) (int32, bool) {
+	switch n := a.(type) {
+	case int32:
+		return n, true
+	case int64:
+		return int32(n), true
+	case uint32:
+		return int32(n), true
+	case float64:
+		return int32(n), true
+	}
+	return 0, false
+}
+
+func asFloat64(a any) (float64, bool) {
+	switch n := a.(type) {
+	case float64:
+		return n, true
+	case int32:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case uint32:
+		return float64(n), true
+	}
+	return 0, false
+}
+
+// isChargeStateProp 充电状态类属性：变化时唤醒采集循环立即跑一拍。
+// 只收"状态"量；电流/电压这种连续量变化太快，靠按需的整页采集刷新。
+func isChargeStateProp(name string) bool {
+	switch name {
+	case "host_mcu_charging_state",
+		"host_vcu_charge_gun_status",
+		"host_echarge_status",
+		"host_bcm_l_charger_port",
+		"host_bcm_r_charger_port",
+		"host_echarge_limit_time",
+		"host_icm_charging_duration",
+		"host_vcu_bms_socdisp":
+		return true
+	}
+	return false
+}
+
+// sigChargeState 这条信号里有没有充电状态属性
+func sigChargeState(sig *dbus.Signal) bool {
+	if sig == nil || len(sig.Body) < 2 {
+		return false
+	}
+	props, ok := sig.Body[1].(map[string]dbus.Variant)
+	if !ok {
+		return false
+	}
+	for name := range props {
+		if isChargeStateProp(name) {
+			return true
+		}
+	}
+	return false
+}
+
 // applySignal 把推送属性塞进快照（挡位/车速走这里做快通道）。
 //
-// 盲区（host-eind-lbsd/rbsd）只在 bsdSrc="bus" 时才采信：
+// 属性名是**下划线**风格（host_vcu_current_gearlev），与 getter 的
+// get_ 前缀去掉后一致；值是 (ii?x) 结构，要取第 3 项（见 propField）。
+//
+// 盲区（host_eind_lbsd/rbsd）只在 bsdSrc="bus" 时才采信：
 // 这两个属性是原厂后视镜的"指示灯"态，实车验证右侧经常不刷新，
 // 而默认数据源是车机 CarProperty 推来的 ext.json。之前这里无条件写入，
 // 于是两条源抢同一个字段——谁后到谁赢，表现就是圆弧忽亮忽灭、左右不同步、
@@ -275,24 +356,28 @@ func applySignal(s *snapshot, sig *dbus.Signal, useBusBsd bool) bool {
 	}
 	changed := false
 	for name, v := range props {
+		val, ok := propField(v)
+		if !ok {
+			continue
+		}
 		switch name {
-		case "host-vcu-current-gearlev":
-			if g, ok := v.Value().(int32); ok {
+		case "host_vcu_current_gearlev":
+			if g, ok := asInt32(val); ok {
 				s.gear, s.gearOK, changed = g, true, true
 			}
-		case "host-vcu-raw-car-speed":
-			if sp, ok := v.Value().(float64); ok {
+		case "host_vcu_raw_car_speed":
+			if sp, ok := asFloat64(val); ok {
 				s.speed, s.speedOK, changed = sp, true, true
 			}
-		case "host-eind-lbsd":
+		case "host_eind_lbsd":
 			if useBusBsd {
-				if n, ok := v.Value().(int32); ok {
+				if n, ok := asInt32(val); ok {
 					s.bsdL, changed = n == 1, true
 				}
 			}
-		case "host-eind-rbsd":
+		case "host_eind_rbsd":
 			if useBusBsd {
-				if n, ok := v.Value().(int32); ok {
+				if n, ok := asInt32(val); ok {
 					s.bsdR, changed = n == 1, true
 				}
 			}

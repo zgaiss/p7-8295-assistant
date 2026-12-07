@@ -25,6 +25,8 @@ import (
 	"fmt"
 	"image/color"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 // 原始枚举常量。全部"待实车标定"：先按文档 + 常见约定取值，
@@ -603,4 +605,53 @@ func debugStateAt(i int) chargeInfo {
 		return chargeInfo{ok: true, st: chgCooling, soc: 46, rangeKm: 210, gun: 1,
 			leftMin: 12, volt: 449.0, cur: 120.0, power: 53.9}
 	}
+}
+
+// chargeSignalValues 把 PropertiesChanged 里的充电数值合进快照，页面即时刷新。
+//
+// 只处理"变化快、页面要实时看"的量：电流/电压/SOC/续航/剩余时间/已充时长。
+// 状态量（mcu/枪/桩）与故障标志仍由采集循环统一判定，避免两个写者打架。
+// 电流/电压只在充电中采信：未充电时 DBus 会给 [0,100] 这类占位数组。
+func chargeSignalValues(ch *chargeInfo, props map[string]dbus.Variant) bool {
+	changed := false
+	volt, cur := ch.volt, ch.cur
+	for name, v := range props {
+		val, ok := propField(v)
+		if !ok {
+			continue
+		}
+		switch name {
+		case "host_echarge_cur":
+			if a, ok := val.([]float64); ok && ch.on {
+				cur, changed = firstRealValue(a, 2), true
+			}
+		case "host_echarge_voltage":
+			if a, ok := val.([]float64); ok && ch.on {
+				volt, changed = firstRealValue(a, chgVoltMin), true
+			}
+		case "host_vcu_bms_socdisp":
+			if n, ok := asInt32(val); ok && n >= 0 && n <= 100 {
+				ch.soc, changed = int(n), true
+			}
+		case "host_vcu_dstbat_disp":
+			if n, ok := asInt32(val); ok && n >= 0 && n < 2000 {
+				ch.rangeKm, changed = int(n), true
+			}
+		case "host_echarge_limit_time":
+			if n, ok := asInt32(val); ok && n > 0 && n < 1440 && n != 2555 {
+				ch.leftMin, changed = int(n), true
+			}
+		case "host_icm_charging_duration":
+			if n, ok := asInt32(val); ok && n >= 0 && n < 10000 {
+				ch.durMin, changed = int(n), true
+			}
+		}
+	}
+	if changed && ch.on {
+		ch.cur, ch.volt = cur, volt
+		if ch.volt > 0 && ch.cur > 0 {
+			ch.power = ch.volt * ch.cur / 1000.0
+		}
+	}
+	return changed
 }

@@ -291,7 +291,15 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - **旧版模式**：关掉「底部音乐卡」回到左上角可拖拽歌词块；「歌词位置」页只对旧版模式生效。
     - **诊断**：`status.json` 新增 `popupL` / `popupR` / `popupMsL` / `popupMsR` / `popupWhy` / `navLeft` / `lyricScroll`。
       `config.json` 的 `features.popupHide`、`features.lyricScroll`、`features.lyricCard`、顶层 `navLeft` / `lyricLeft` 缺失时按默认（开/开/开/右/左）处理。
+14. **充电页的数据采集**。
 
+    - 分两层：**轻探针**每 1 秒读 4 个状态量（MCU 充电状态、枪状态、桩状态、电流），喂「充电让出」与「充电页接管」两套状态机；
+      **整页采集**（约 30 次，含电池温度、故障标志、续航等）30 秒一次对账，状态翻转（开充/充满/插拔枪）或事件唤醒时立即补一次。
+    - 电流/电压/SOC/续航/剩余时间/已充时长不依赖轮询：ECluster 的 `PropertiesChanged` 一到就写快照，页面按事件频率刷新；
+      未充电时 DBus 的 `[0,100]` 占位读数不采信，功率按 U×I 重算。
+    - 判定规则只有一份 `chargeRaw`：MCU 状态 1/2、枪状态 2 任一命中即充电中，电流仅在两条状态量都读不到时兜底。
+    - 实测充电相关 D-Bus：空闲约 4 次/秒、充电中约 5 次/秒；`hud.log` 每 60 秒打一行 `充电采样: … 轻探针 N 次、整页 M 次`。
+    - `applySignal` 同时处理挡位/车速/盲区的事件（属性名是下划线风格、值是 `(ii?x)` 结构，取第 3 项）；盲区仍只在 `bsdSrc="bus"` 时采信。
 
 ## 五、目录
 
