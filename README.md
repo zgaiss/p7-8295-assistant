@@ -266,9 +266,9 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - **盲区仍走 p7bsd 常驻探针**（100ms、SystemProperties），没有并入这个代理：CarProperty 的 BSD 更新率还没验证，搬过去可能更慢。
 
 
-13. **原厂弹窗避让、导航卡左右、歌词滚动**（#57）。
+13. **原厂弹窗避让、卡片跟随、导航卡左右、歌词滚动**（#57 / #65）。
 
-    三件事都在仪表端完成，车机只下发开关，不新增 adb logcat 流：
+    这些都在仪表端完成，车机只下发开关，不新增 adb logcat 流：
 
     - **弹窗避让**：`popup.go` 用 ECluster D-Bus 的 `host_icm_osdshow` / `host_icm_wheel_key` / `host_icm_sync_signal` /
       `host_icm_bluetooth_phone` / `host_egear_n_remind` / `host_bcm_door` / `host_vcu_current_gearlev` /
