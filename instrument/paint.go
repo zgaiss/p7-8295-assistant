@@ -151,7 +151,16 @@ func (c *canvas) drawTemp(v float64, x, baseline, fs float64, col color.RGBA, al
 }
 
 // paintFrame 画整帧。park=true 用驻车布局；tAnim 为行驶态收拢进度 0..1
+// 本帧实际画出来的浮动卡（导航/歌词）。paintFrame 每帧改写，status.json 用
+// navShown / lyricShown 直接回报"到底显示了哪几张卡"，不用从数据倒推。
+type drawnState struct {
+	nav, lyric bool
+}
+
+var drawn drawnState
+
 func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, night bool) {
+	drawn = drawnState{} // 先按"都没画"算，后面哪张画成功就置位
 	// 充电页是"换页"而不是叠加：开启且正在充电时整屏接管，其余组件一概不画
 	// （对齐原厂 charging.kzb 置顶并隐藏底盘的行为）。
 	// 充电页：只在"充电中"或"调试开关打开"时接管。
@@ -194,7 +203,7 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	}
 	navLeft := cfg.NavLeft
 	if !(navLeft && hideL) && !(!navLeft && hideR) {
-		paintNav(cv, cfg, s, night, applyT)
+		drawn.nav = paintNav(cv, cfg, s, night, applyT)
 	}
 	paintTrafficLight(cv, cfg, s, park, night, applyT)
 	// 歌词卡按实际拖动位置判侧；底部居中模式在屏幕中下，不参与避让。
@@ -209,7 +218,7 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 		}
 	}
 	if !hideLyric {
-		paintLyric(cv, cfg, s, night, applyT)
+		drawn.lyric = paintLyric(cv, cfg, s, night, applyT)
 	}
 	if cfg.Features.Debug {
 		paintDebug(cv, cfg, s, park, tAnim, night)
@@ -379,9 +388,9 @@ func paintBSD(cv *canvas, cfg Config, s snapshot, car carRect, park bool) {
 }
 
 // paintNav 两张卡片：剩余里程/时间、到达时间
-func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y float64) (float64, float64)) {
+func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y float64) (float64, float64)) bool {
 	if !cfg.Features.Nav || !s.navOK {
-		return
+		return false
 	}
 	fill, border, label := navFillDay, navBorderDay, navLabelDay
 	value, unit := dayValue, dayAccent
@@ -490,6 +499,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 	}
 	x2, y2 := applyT(nx2, navCardY)
 	drawCard(cv, x2, y2, "到达时间", segs2, fill, border, label, value, unit)
+	return true
 }
 
 // paintTrafficLight 红绿灯小件：横向仍占原厂胶囊位（x 875~1045），纵向扩成卡片。
@@ -1080,41 +1090,41 @@ func paintLyricScroll(cv *canvas, cfg Config, s snapshot, night bool) {
 //
 // 与接力版的区别只在配色：当前行用原厂 READY 绿强调（用户要求保留），
 // 歌名与下一行仍用旧版的副色；不画竖条、不画卡片、不做暂停隐藏。
-func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y float64) (float64, float64)) {
+func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y float64) (float64, float64)) bool {
 	if !cfg.Features.Lyric || !s.lyricOK {
-		return
+		return false
 	}
 	cur := strings.TrimSpace(s.lyric.cur)
 	next := strings.TrimSpace(s.lyric.next)
 	title := strings.TrimSpace(s.lyric.title)
 	artist := strings.TrimSpace(s.lyric.artist)
 	if cur == "" && title == "" && artist == "" {
-		return
+		return false
 	}
 	// 音乐卡模式：底部左/右卡位，自动跟随导航对面。
 	if cfg.Features.lyricCard() {
 		if cfg.Features.LyricHideOnPause && !s.lyric.playing {
-			return
+			return false
 		}
 		paintMusicCard(cv, cfg, s, night)
-		return
+		return true
 	}
 	if cur == "" {
-		return
+		return false
 	}
 	// 暂停播放就整块隐藏（开关开时）。放在分底部模式之前，两种布局都生效。
 	if cfg.Features.LyricHideOnPause && !s.lyric.playing {
-		return
+		return false
 	}
 	// 用户选了「歌词显示在下方」：改走底部两行布局（与行程行互斥）
 	if cfg.Features.LyricBottom {
 		paintLyricBottom(cv, s, night)
-		return
+		return true
 	}
 	// 三行滚动（默认开）：上一行 / 当前行 / 下一行 + 换行上滑 + 当前行跑马灯。
 	if cfg.Features.lyricScroll() {
 		paintLyricScroll(cv, cfg, s, night)
-		return
+		return true
 	}
 
 	// 左上角歌词块的整体拖动位置（车机大屏「歌词位置」页设置）。
@@ -1251,6 +1261,7 @@ func paintLyric(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y
 	if next != "" && used+nextLH <= maxH {
 		cv.drawLyricWrapped(next, tx, top+nextFS, nextFS, nextLH, maxW, dim, talign, 1)
 	}
+	return true
 }
 
 // paintLyricBottom 把歌词画到仪表底部中央——原行程行（里程/时长/平均/能耗）的位置。

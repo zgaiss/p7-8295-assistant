@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.22.7）
+# P7 仪表助手 · 源码（v2.22.8）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.7 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 159）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.8 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 160）。
 
 ---
 
@@ -290,6 +290,8 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       字号/颜色同步过渡；跳行/回退/换歌直接切换。当前行超宽时先停 600ms，再按 40px/s 跑马灯（行尾留 48px 循环）。
     - **旧版模式**：关掉「底部音乐卡」回到左上角可拖拽歌词块；「歌词位置」页只对旧版模式生效。
     - **诊断**：`status.json` 新增 `popupL` / `popupR` / `popupMsL` / `popupMsR` / `popupWhy` / `navLeft` / `lyricScroll`。
+      `navShown` / `lyricShown` 是本帧**实际画出来**的导航卡/音乐卡（不是配置位），配合 `navLeft` / `lyricSide`
+      可以直接确认「显示了哪几张卡、各在哪一侧」；充电让出/视频模式/屏幕关闭时两者恒为 false。
       `config.json` 的 `features.popupHide`、`features.lyricScroll`、`features.lyricCard`、顶层 `navLeft` / `lyricLeft` 缺失时按默认（开/开/开/右/左）处理。
 14. **充电页的数据采集**。
 

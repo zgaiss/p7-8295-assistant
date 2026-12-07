@@ -206,3 +206,54 @@ func TestMusicCardNoLyricsPlaceholder(t *testing.T) {
 		t.Fatal("有歌名无 LRC 也应画音乐卡占位")
 	}
 }
+
+// status.json 的 navShown / lyricShown 必须反映"本帧真的画了没有"，而不是配置。
+func TestStatusDrawnFlags(t *testing.T) {
+	s := sampleSnapshot()
+	s.navOK = true
+	s.lyric = lyricSample()
+	s.lyricOK = true
+	cfg := defaultConfig()
+	cfg.Features.Lyric = true
+	cfg.NavLeft = false // 导航卡在右
+
+	cv := newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc := buildStatus(s, cfg, true, false, "")
+	if !doc.NavShown || !doc.LyricShown {
+		t.Fatalf("两张卡都在画时 navShown/lyricShown 应为 true: %+v", doc)
+	}
+	// 导航在右 → 音乐卡自动放左
+	if doc.LyricSide != "left" {
+		t.Fatalf("导航在右时音乐卡应在左，got %q", doc.LyricSide)
+	}
+
+	// 左侧弹窗：只收起左侧音乐卡，导航卡（右）不受影响
+	s.pop = popupGate{L: true}
+	cv = newCanvas()
+	paintFrame(cv, cfg, s, true, 0, true)
+	doc = buildStatus(s, cfg, true, false, "")
+	if doc.LyricShown {
+		t.Fatal("同侧弹窗时 lyricShown 应为 false")
+	}
+	if !doc.NavShown {
+		t.Fatal("异侧导航卡应保持显示")
+	}
+
+	// 没有歌词数据：音乐卡不画
+	s2 := sampleSnapshot()
+	s2.navOK = true
+	s2.lyricOK = false
+	cv = newCanvas()
+	paintFrame(cv, cfg, s2, true, 0, true)
+	doc = buildStatus(s2, cfg, true, false, "")
+	if doc.LyricShown || !doc.NavShown {
+		t.Fatalf("无歌词时只应有导航卡: %+v", doc)
+	}
+
+	// 屏幕关闭：两张卡都不算"显示"
+	doc = buildStatus(s, cfg, false, false, "")
+	if doc.NavShown || doc.LyricShown {
+		t.Fatal("screenOn=false 时不应报告卡片已显示")
+	}
+}

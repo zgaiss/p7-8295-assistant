@@ -485,12 +485,16 @@ type statusDoc struct {
 	Charging bool   `json:"charging"`
 	Chg      string `json:"chg"`
 	// 弹窗避让诊断：L/R=该侧当前是否隐藏，msL/msR=窗口余量，why=触发源。
-	PopupL      int    `json:"popupL"`
-	PopupR      int    `json:"popupR"`
-	PopupMsL    int64  `json:"popupMsL"`
-	PopupMsR    int64  `json:"popupMsR"`
-	PopupWhy    string `json:"popupWhy"`
-	NavLeft     bool   `json:"navLeft"`
+	PopupL   int    `json:"popupL"`
+	PopupR   int    `json:"popupR"`
+	PopupMsL int64  `json:"popupMsL"`
+	PopupMsR int64  `json:"popupMsR"`
+	PopupWhy string `json:"popupWhy"`
+	NavLeft  bool   `json:"navLeft"`
+	// NavShown / LyricShown 是本帧实际画出来的状态（不是配置）：想确认
+	// 「仪表到底显示了导航卡/音乐卡，还是只显示了其中一张」直接看这两个。
+	NavShown    bool   `json:"navShown"`
+	LyricShown  bool   `json:"lyricShown"`
 	LyricLeft   bool   `json:"lyricLeft"`
 	LyricScroll bool   `json:"lyricScroll"`
 	LyricCard   bool   `json:"lyricCard"`
@@ -550,6 +554,8 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Charging:      charging,
 		Chg:           chgRaw,
 		NavLeft:       cfg.NavLeft,
+		NavShown:      drawn.nav && screenOn,
+		LyricShown:    drawn.lyric && screenOn,
 		LyricLeft:     cfg.lyricLeft(),
 		LyricScroll:   cfg.Features.lyricScroll(),
 		LyricCard:     cfg.Features.lyricCard(),
