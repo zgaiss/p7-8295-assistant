@@ -203,3 +203,25 @@ func TestOEMCardsMovePaintSides(t *testing.T) {
 		t.Fatal("左音乐时不应把音乐卡画在右")
 	}
 }
+
+// 本固件切卡菜单是 SyncMode 字符串形态；菜单关闭时也要叫醒重读。
+func TestSyncModeStringWakesOnClose(t *testing.T) {
+	drainCardWake()
+	p := newPopupDetector()
+	p.observeProperty("host_icm_sync_signal",
+		`{"SyncMode":"LeftSwitchMode","msgId":"","SyncProgress":1}`, time.Now())
+	if p.menuL == 0 {
+		t.Fatal("SyncMode=LeftSwitchMode 应记为左菜单打开")
+	}
+	p.observeProperty("host_icm_sync_signal",
+		`{"SyncMode":"LeftSwitchMode","msgId":"","SyncProgress":0}`, time.Now())
+	if p.menuL != 0 {
+		t.Fatal("菜单关闭后应清锁存")
+	}
+	select {
+	case <-cardWake:
+	default:
+		t.Fatal("SyncMode 菜单关闭后应叫醒卡片读取")
+	}
+	drainCardWake()
+}

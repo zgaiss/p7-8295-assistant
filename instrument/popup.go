@@ -171,6 +171,14 @@ func (p *popupDetector) syncSignal(v any) {
 		p.menuL, p.menuR = 0, 0
 		return
 	}
+	// 本固件实际发的是 {"SyncMode":"RightSwitchMode","SyncProgress":1}，
+	// 不是 LeftSwitchMode/RightSwitchMode 数字字段；两种形态都认。
+	if strings.Contains(s, "LeftSwitchMode") {
+		p.menuL = 1
+	}
+	if strings.Contains(s, "RightSwitchMode") {
+		p.menuR = 1
+	}
 	if m := jsonInt(s, `(?i)"?LeftSwitchMode"?\s*[:=]\s*(-?\d+)`); m != 0 {
 		p.menuL = 1
 	}
