@@ -185,16 +185,17 @@ func TestOEMCardsMovePaintSides(t *testing.T) {
 	s.cards = testCards(0, 1)
 	cv := newCanvas()
 	paintFrame(cv, cfg, s, true, 0, true)
-	if rectNonEmpty(cv, 106, 600, 610, 626) == 0 {
-		t.Fatal("左地图时应把导航卡画在左")
+	doc := buildStatus(s, cfg, true, false, "")
+	if !doc.NavSelected || !doc.NavShown || !doc.NavLeft {
+		t.Fatalf("左地图时导航应在左: %+v", doc)
 	}
-	if rectNonEmpty(cv, 1311, 600, 1815, 626) != 0 {
-		t.Fatal("左地图时不应把导航卡画在右")
+	if doc.LyricSide != "right" || !doc.LyricShown {
+		t.Fatalf("右音乐时音乐卡应在右: %+v", doc)
 	}
-	if rectNonEmpty(cv, 1310, 458, 1800, 550) == 0 {
+	if rectNonEmpty(cv, 1310, 470, 1800, 550) == 0 {
 		t.Fatal("右音乐时应把音乐卡画在右")
 	}
-	if rectNonEmpty(cv, 110, 458, 600, 550) != 0 {
+	if rectNonEmpty(cv, 110, 470, 600, 550) != 0 {
 		t.Fatal("右音乐时不应把音乐卡画在左")
 	}
 
@@ -202,16 +203,17 @@ func TestOEMCardsMovePaintSides(t *testing.T) {
 	s.cards = testCards(1, 0)
 	cv = newCanvas()
 	paintFrame(cv, cfg, s, true, 0, true)
-	if rectNonEmpty(cv, 1311, 600, 1815, 626) == 0 {
-		t.Fatal("右地图时应把导航卡画在右")
+	doc = buildStatus(s, cfg, true, false, "")
+	if !doc.NavSelected || !doc.NavShown || doc.NavLeft {
+		t.Fatalf("右地图时导航应在右: %+v", doc)
 	}
-	if rectNonEmpty(cv, 106, 600, 610, 626) != 0 {
-		t.Fatal("右地图时不应把导航卡画在左")
+	if doc.LyricSide != "left" || !doc.LyricShown {
+		t.Fatalf("左音乐时音乐卡应在左: %+v", doc)
 	}
-	if rectNonEmpty(cv, 110, 458, 600, 550) == 0 {
+	if rectNonEmpty(cv, 110, 470, 600, 550) == 0 {
 		t.Fatal("左音乐时应把音乐卡画在左")
 	}
-	if rectNonEmpty(cv, 1310, 458, 1800, 550) != 0 {
+	if rectNonEmpty(cv, 1310, 470, 1800, 550) != 0 {
 		t.Fatal("左音乐时不应把音乐卡画在右")
 	}
 }

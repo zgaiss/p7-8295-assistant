@@ -859,10 +859,9 @@ func (cv *canvas) fillMusicCardBg(x0, y0, x1, y1, r float64, fallback color.RGBA
 //
 // 版式对齐参考项目 P7ClusterAssist v1.2.294：
 //
-//	卡片 490×132，左 x110–600 / 右 x1310–1800，y458–590；
-//	歌词三行基线 487 / 529 / 571（行距 42），当前行 34、上下行 26；
-//	歌名·歌手放在卡片正上方一行（参考项目把它放在屏幕顶部，这里贴着卡片，避免
-//	和中间车模区域抢位置）。
+//	卡片 490×190，左 x110–600 / 右 x1310–1800，y470–660；
+//	歌词三行基线 515 / 571 / 627（行距 56），当前行 42、上下行 34；
+//	歌名·歌手在屏幕顶部 y145，30px。
 func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 	// 双保险：没选中音乐卡绝不画，避免调用方漏门控时残留。
 	if !musicCardSelected(cfg, s) {
@@ -910,14 +909,12 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 
 	const (
 		pad     = 22.0
-		pitch   = 42.0  // 参考项目的三行行距
-		baseY   = 487.0 // 三行窗口顶=上一行基线；当前行 529、下一行 571
+		pitch   = 56.0  // 三行行距；卡片加高后用满纵向空间
+		baseY   = 515.0 // 三行窗口顶=上一行基线；当前行 571、下一行 627
 		titleY  = 145.0 // 歌名·歌手放屏幕顶部（见下）
-		titleFS = 23.0  // 沿用 2.22.4 的字号（参考项目是 24/30，实车看着偏小）
-		// 歌名·歌手放屏幕顶部 y145（参考项目的位置）。放卡片正上方会和原厂播放条的
-		// 进度条/歌名那一行直接叠上（卡片在右时实车实测重叠），顶部这片区域是空的。
-		curFS  = 34.0
-		sideFS = 26.0
+		titleFS = 30.0  // 歌名放大；放卡片正上方会压原厂播放条，仍放顶部
+		curFS   = 42.0  // 当前行放大
+		sideFS  = 34.0  // 上下行放大
 	)
 	maxW := musicCardW - 2*pad
 	cx := x0 + musicCardW/2
