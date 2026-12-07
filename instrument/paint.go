@@ -201,11 +201,6 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.popupHide() {
 		hideL, hideR = s.pop.L, s.pop.R
 	}
-	// 胎压报警灯亮：左侧让给原厂胎压面板，左侧卡片（歌词/导航）一律不画，也不移动。
-	// 这是物理遮挡（面板在 fb0 上），不受「弹窗避让」开关控制。
-	if s.tpmsWarn {
-		hideL = true
-	}
 	navLeft := navSideLeft(cfg, s)
 	if !(navLeft && hideL) && !(!navLeft && hideR) {
 		drawn.nav = paintNav(cv, cfg, s, night, applyT)
@@ -221,10 +216,6 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 		} else {
 			hideLyric = hideR
 		}
-	}
-	// 胎压报警灯亮：左侧让给原厂胎压面板，左侧卡片一律不画（不移动）。
-	if s.tpmsWarn && lyricSideLeft(cfg, s) {
-		hideLyric = true
 	}
 	if !hideLyric {
 		drawn.lyric = paintLyric(cv, cfg, s, night, applyT)

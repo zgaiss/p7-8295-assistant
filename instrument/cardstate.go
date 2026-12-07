@@ -11,8 +11,8 @@ package main
 // 5 是渲染状态，不保证能手动选到，做摆位时按“未知/无卡”处理。
 //
 // 本文件只读，不写原厂设置；读不到/越界用 -1 表示未知，绝不按 0/1 猜。
-// 另外“选中”不等于“可见”：Card.Visible 在 Kanzi 内，可见性仍由弹窗和
-// 胎压报警避让处理（见 popup.go / paintFrame）。
+// 另外“选中”不等于“可见”：Card.Visible 在 Kanzi 内，遮挡仍由弹窗事件处理
+// （见 popup.go / paintFrame）；胎压报警灯暂不参与。
 
 import (
 	"context"

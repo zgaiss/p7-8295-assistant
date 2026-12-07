@@ -132,10 +132,6 @@ type snapshot struct {
 
 	// 原厂弹窗避让（见 popup.go）：由 D-Bus 事件/轮询算出，paintFrame 按侧跳过卡片。
 	pop popupGate
-	// tpmsWarn 胎压报警灯（get_host_tpms_sysfaultwarn）亮：左侧让给原厂胎压面板，
-	// 左侧卡片一律不画（不移动）。见 popup_dbus.go 的轮询。
-	tpmsWarn bool
-
 	// 原厂左右卡选择（persist.hmi.left_card/right_card，见 cardstate.go）。
 	// 只影响助手导航卡/音乐卡放哪侧；“选中”不等于“可见”。
 	cards oemCards
@@ -164,11 +160,4 @@ func (s snapshot) anyTemp() bool {
 		}
 	}
 	return false
-}
-
-// setTPMSWarn 更新胎压报警灯状态（轮询线程写，绘制/状态读，加锁）。
-func (b *box) setTPMSWarn(on bool) {
-	b.mu.Lock()
-	b.s.tpmsWarn = on
-	b.mu.Unlock()
 }
