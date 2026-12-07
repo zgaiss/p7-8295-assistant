@@ -608,11 +608,6 @@ public class MainActivity extends Activity {
                 new Setter() { @Override public void set(boolean v) { prefs.nav = v; } });
         swNav = (PillSwitch) n1.getTag();
         p.addView(ui.pair(n1, null));
-        p.addView(toggle("导航卡放左侧", "左右切换",
-                "打开后两张导航卡整体镜像到仪表左下方（x 106 / 409）；关闭在原右侧（x 1311 / 1614）。\n"
-                        + "弹窗避让会跟着实际侧别走：导航在左就只被左侧弹窗收起，在右就只被右侧弹窗收起。",
-                prefs.navLeft,
-                new Setter() { @Override public void set(boolean v) { prefs.navLeft = v; } }));
 
         // 红绿灯读秒：数据来自「红绿灯领航」自带 SDK 的日志，与它的界面无关
         p.addView(ui.group("红绿灯（路口读秒）"));
