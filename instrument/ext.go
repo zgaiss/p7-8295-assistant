@@ -33,6 +33,26 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 	} else {
 		b.s.voltOK = false
 	}
+	if ext.Odo != nil && *ext.Odo > 0 {
+		b.s.odo, b.s.odoOK = *ext.Odo, true
+	} else {
+		b.s.odoOK = false
+	}
+	if ext.SOC != nil && *ext.SOC >= 0 && *ext.SOC <= 100 {
+		b.s.soc, b.s.socOK = *ext.SOC, true
+	} else {
+		b.s.socOK = false
+	}
+	if ext.Range != nil && *ext.Range > 0 {
+		b.s.rangeKm, b.s.rangeOK = *ext.Range, true
+	} else {
+		b.s.rangeOK = false
+	}
+	if ext.Outside != nil && *ext.Outside > -60 && *ext.Outside < 100 {
+		b.s.outside, b.s.outsideOK = *ext.Outside, true
+	} else {
+		b.s.outsideOK = false
+	}
 	if ext.Nav != nil && ext.Nav.DistM >= 0 && ext.Nav.TimeS >= 0 {
 		b.s.nav = navInfo{distM: ext.Nav.DistM, timeS: ext.Nav.TimeS, arrive: ext.Nav.Arrive}
 		b.s.navOK = true
@@ -82,6 +102,7 @@ func (b *box) expireExt(cfg Config) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
+	b.s.odoOK, b.s.socOK, b.s.rangeOK, b.s.outsideOK = false, false, false, false
 	if cfg.BSDSrc != "bus" { // 车机不再推 ext 时清掉盲区，避免圆弧一直亮着
 		b.s.bsdL, b.s.bsdR = false, false
 	}

@@ -59,6 +59,9 @@ public class Prefs {
     public boolean tripKwh = true;
     public boolean debug = false;
 
+    /** 底部中央 4 项：odo/tripKm/tripMin/tripAvg/tripKwh/soc/range/outside，空字符串=不显示 */
+    public String[] bottomItems = {"odo", "tripKm", "tripAvg", "tripKwh"};
+
     public float zoomSpeed = 60f;
     public float zoomMs = 4000f;
     public String dayNight = "auto";   // auto | day | night
@@ -124,6 +127,13 @@ public class Prefs {
         p.tripSpeed = sp.getBoolean("tripSpeed", true);
         p.tripKwh = sp.getBoolean("tripKwh", true);
         p.debug = sp.getBoolean("debug", false);
+        String bottom = sp.getString("bottomItems", "");
+        if (bottom != null && bottom.length() > 0) {
+            String[] a = bottom.split(",", -1);
+            String[] d = {"odo", "tripKm", "tripAvg", "tripKwh"};
+            for (int i = 0; i < 4; i++) if (i < a.length) d[i] = a[i];
+            p.bottomItems = d;
+        }
         p.zoomSpeed = sp.getFloat("zoomSpeed", 60f);
         p.zoomMs = sp.getFloat("zoomMs", 4000f);
         p.dayNight = sp.getString("dayNight", "auto");
@@ -178,6 +188,7 @@ public class Prefs {
         e.putBoolean("tripSpeed", tripSpeed);
         e.putBoolean("tripKwh", tripKwh);
         e.putBoolean("debug", debug);
+        e.putString("bottomItems", bottomCsv());
         e.putFloat("zoomSpeed", zoomSpeed);
         e.putFloat("zoomMs", zoomMs);
         e.putString("dayNight", dayNight);
@@ -205,6 +216,7 @@ public class Prefs {
         p.tlDemo = tlDemo;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
+        p.bottomItems = bottomItems.clone();
         p.zoomSpeed = zoomSpeed; p.zoomMs = zoomMs; p.dayNight = dayNight;
         p.scale = scale; p.dx = dx; p.dy = dy;
         p.lyricPosX = lyricPosX; p.lyricPosY = lyricPosY; p.lyricScale = lyricScale;
@@ -277,6 +289,7 @@ public class Prefs {
                 + "\"dayNight\":\"" + dayNight + "\","
                 + "\"navLeft\":" + navLeft + ","
                 + "\"lyricLeft\":" + lyricLeft + ","
+                + "\"bottom\":[" + bottomJson() + "],"
                 + "\"layout\":{\"dx\":" + dx + ",\"dy\":" + dy + ",\"scale\":" + fmt(scale) + "},"
                 + "\"lyricPos\":{\"dx\":" + lyricPosX + ",\"dy\":" + lyricPosY
                 + ",\"scale\":" + String.format(java.util.Locale.ROOT, "%.2f", lyricScale) + "},"
@@ -286,6 +299,24 @@ public class Prefs {
                 + "\"link\":{\"enable\":true,\"port\":" + linkPort + "},"
                 + "\"ext\":{\"ttlMs\":" + extTtl + "}"
                 + "}";
+    }
+
+    private String bottomCsv() {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < bottomItems.length; i++) {
+            if (i > 0) b.append(',');
+            b.append(bottomItems[i]);
+        }
+        return b.toString();
+    }
+
+    private String bottomJson() {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < bottomItems.length; i++) {
+            if (i > 0) b.append(',');
+            b.append('"').append(bottomItems[i]).append('"');
+        }
+        return b.toString();
     }
 
     private static String fmt(float f) {

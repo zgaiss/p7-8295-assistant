@@ -319,11 +319,18 @@ func paintBottom(cv *canvas, cfg Config, s snapshot, P palette, night bool, appl
 		cv.drawBottom("℃", x+3, y, 22, P.accent, 1, false)
 	}
 
-	// 底部中央：行程（里程 / 时间 / 平均车速 / 能耗）
-	// 歌词选了「下方」时这块区域要交给歌词，行程行整块让位（两者占同一位置，互斥）。
+	// 底部中央：歌词选了「下方」时这块区域要交给歌词，数据行整块让位（互斥）。
 	if cfg.Features.LyricBottom && cfg.Features.Lyric {
 		return
 	}
+
+	// 新：固定 4 个可选槽位（总里程/行程/电量/续航/车外温度…）。
+	if len(cfg.Bottom) > 0 {
+		paintBottomSlots(cv, cfg, s, P, applyT)
+		return
+	}
+
+	// 旧配置回退：原 trip 开关拼接。
 	t := cfg.Features.Trip
 	if !(t.Dist || t.Time || t.Speed || t.Kwh) || !s.tripOK {
 		return
@@ -380,6 +387,85 @@ func paintBottom(cv *canvas, cfg Config, s snapshot, P palette, night bool, appl
 			col = P.value
 		}
 		x = cv.drawBottom(sg.text, x, cy, sg.k*34, col, 1, sg.w)
+	}
+}
+
+// bottomValue 底部槽位的显示文案；ok=false 时值区画 "--"。
+func bottomValue(s snapshot, id string) (label, val, unit string, ok bool) {
+	switch id {
+	case "odo":
+		return "总里程", fmt.Sprintf("%.0f", s.odo), "km", s.odoOK
+	case "tripKm":
+		return "里程", fmt1(s.tripKm), "km", s.tripOK
+	case "tripMin":
+		return "时间", fmtInt(s.tripMin), "min", s.tripOK
+	case "tripAvg":
+		return "平均", fmtInt(s.tripAvg), "km/h", s.tripOK
+	case "tripKwh":
+		return "能耗", fmt1(s.tripKwh), "kWh/100km", s.tripOK
+	case "soc":
+		return "电量", fmt.Sprintf("%.0f", s.soc), "%", s.socOK
+	case "range":
+		return "续航", fmt.Sprintf("%.0f", s.rangeKm), "km", s.rangeOK
+	case "outside":
+		return "车外", fmt.Sprintf("%.0f", s.outside), "℃", s.outsideOK
+	}
+	return "", "", "", false
+}
+
+// paintBottomSlots 用 main 的单行居中格式拼接选中的 4 项，保持底部原有位置/字号，
+// 不改成四列宽卡（用户明确要求参照 main，别把数据行拆得太开）。
+func paintBottomSlots(cv *canvas, cfg Config, s snapshot, P palette, applyT func(x, y float64) (float64, float64)) {
+	type seg struct {
+		text string
+		w    bool
+		k    float64
+	}
+	var segs []seg
+	for i := 0; i < 4 && i < len(cfg.Bottom); i++ {
+		id := cfg.Bottom[i]
+		if id == "" {
+			continue
+		}
+		label, val, unit, ok := bottomValue(s, id)
+		if len(segs) > 0 {
+			segs = append(segs, seg{"·", false, 0.72})
+		}
+		segs = append(segs, seg{label, false, 0.82}, seg{" ", false, 0.6})
+		if !ok {
+			segs = append(segs, seg{"--", true, 1})
+			continue
+		}
+		segs = append(segs, seg{val, true, 1})
+		if unit != "" {
+			segs = append(segs, seg{" ", false, 0.6}, seg{unit, false, 0.72})
+		}
+	}
+	if len(segs) == 0 {
+		return
+	}
+	total := 0.0
+	for _, sg := range segs {
+		total += measureWith(sg.text, sg.k*34, sg.w)
+	}
+	// 不论选了几项，一律以车模中心（tripCenter）居中；4 项带 kWh/100km 时
+	// 整组等比缩小到左右两侧数据之间，不改成偏左的四列。
+	scale := 1.0
+	const maxW = 620.0
+	if total > maxW {
+		scale = maxW / total
+		if scale < 0.55 {
+			scale = 0.55
+		}
+	}
+	cx, cy := applyT(tripCenter, tripBottom)
+	x := cx - total*scale/2
+	for _, sg := range segs {
+		col := P.label
+		if sg.w {
+			col = P.value
+		}
+		x = cv.drawBottom(sg.text, x, cy, sg.k*34*scale, col, 1, sg.w)
 	}
 }
 

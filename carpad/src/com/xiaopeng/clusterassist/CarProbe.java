@@ -52,6 +52,7 @@ public final class CarProbe {
     private static volatile float volt = Float.NaN;
     private static volatile float cabin = Float.NaN;
     private static volatile float tpmsFl = Float.NaN, tpmsFr = Float.NaN, tpmsRl = Float.NaN, tpmsRr = Float.NaN;
+    private static volatile float odo = Float.NaN, soc = Float.NaN, rangeKm = Float.NaN, outside = Float.NaN;
     private static volatile long at;
     private static long nextEnsure;
     private static long lastLogAt;
@@ -82,6 +83,15 @@ public final class CarProbe {
     public static float[] tpms() {
         return new float[]{tpmsFl, tpmsFr, tpmsRl, tpmsRr};
     }
+
+    /** 总里程 km，无效 NaN */
+    public static float odo() { return odo; }
+    /** 电量 %，无效 NaN */
+    public static float soc() { return soc; }
+    /** 续航 km（WLTP 优先，缺失用 CLTC），无效 NaN */
+    public static float rangeKm() { return rangeKm; }
+    /** 车外温度 ℃，无效 NaN */
+    public static float outside() { return outside; }
 
     public static String describe() {
         return fresh() ? ("代理 " + (System.currentTimeMillis() - at) + "ms") : ("代理不可用: " + lastError);
@@ -186,8 +196,17 @@ public final class CarProbe {
         float fr = bar(number(props, "tpms_fr"));
         float rl = bar(number(props, "tpms_rl"));
         float rr = bar(number(props, "tpms_rr"));
+        float od = number(props, "odo");
+        float sc = number(props, "soc");
+        float rg = number(props, "range_wltp");
+        if (Float.isNaN(rg)) rg = number(props, "range_cltc");
+        float ot = number(props, "outside_temp");
         if (!Float.isNaN(v)) volt = v;
         if (!Float.isNaN(c)) cabin = c;
+        if (!Float.isNaN(od) && od > 0) odo = od;
+        if (!Float.isNaN(sc) && sc >= 0 && sc <= 100) soc = sc;
+        if (!Float.isNaN(rg) && rg > 0) rangeKm = rg;
+        if (!Float.isNaN(ot) && ot > -60 && ot < 100) outside = ot;
         if (!Float.isNaN(fl)) tpmsFl = fl;
         if (!Float.isNaN(fr)) tpmsFr = fr;
         if (!Float.isNaN(rl)) tpmsRl = rl;

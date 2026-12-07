@@ -125,6 +125,9 @@ type Config struct {
 	DayNight string      `json:"dayNight"` // auto | day | night
 	Layout   LayoutCfg   `json:"layout"`
 	LyricPos LyricPosCfg `json:"lyricPos"` // 左上角歌词块拖动位置
+	// Bottom 底部中央 4 个数据槽位：odo/tripKm/tripMin/tripAvg/tripKwh/soc/range/outside。
+	// 缺失时回退旧 trip 开关；每项空字符串=该槽不显示。
+	Bottom []string `json:"bottom"`
 	// LyricCardScale 底部音乐卡字体等比缩放（0.8~1.3，1=默认）；卡片位置/尺寸不变。
 	LyricCardScale float64 `json:"lyricCardScale"`
 	Ext            ExtCfg  `json:"ext"`
@@ -173,6 +176,7 @@ func defaultConfig() Config {
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
+		Bottom:         defaultBottom(),
 		Zoom:           ZoomCfg{Speed: 60, Ms: 4000},
 		DayNight:       "auto",
 		Layout:         LayoutCfg{DX: 0, DY: 0, Scale: 1},
@@ -211,10 +215,45 @@ func loadConfig(path string) (Config, time.Time, error) {
 	return cfg, st.ModTime(), nil
 }
 
+// bottomChoices 底部 4 项可选项；顺序就是 App 下拉框顺序。
+var bottomChoices = []struct{ ID, Name string }{
+	{"odo", "总里程"},
+	{"tripKm", "启动后里程"},
+	{"tripMin", "启动后时间"},
+	{"tripAvg", "平均车速"},
+	{"tripKwh", "平均能耗"},
+	{"soc", "电量"},
+	{"range", "续航"},
+	{"outside", "车外温度"},
+}
+
+func defaultBottom() []string {
+	return []string{"odo", "tripKm", "tripAvg", "tripKwh"}
+}
+
+// normalizeBottom 固定 4 项；缺失/非法降为空槽，不猜测用户想显示什么。
+func normalizeBottom(in []string) []string {
+	if len(in) == 0 {
+		return defaultBottom()
+	}
+	valid := make(map[string]bool, len(bottomChoices))
+	for _, it := range bottomChoices {
+		valid[it.ID] = true
+	}
+	out := make([]string, 4)
+	for i := 0; i < 4 && i < len(in); i++ {
+		if valid[in[i]] {
+			out[i] = in[i]
+		}
+	}
+	return out
+}
+
 func (c *Config) normalize() {
 	if c.Version == 0 {
 		c.Version = 1
 	}
+	c.Bottom = normalizeBottom(c.Bottom)
 	if c.Zoom.Speed < 30 {
 		c.Zoom.Speed = 60
 	}
@@ -414,6 +453,11 @@ type ExtData struct {
 	// 仪表总线上的 host-etpms-pressure-* 只有 0.1 bar 分辨率（2.4 / 2.4 / 2.4 / 2.4），
 	// 车机 CarProperty 的 TPMS_PRxx 是 kPa，能分辨到 0.01 bar（2.42 / 2.39 / 2.36 / 2.44）。
 	TPMS []float64 `json:"tpms"`
+	// 车机常驻代理 carprobe 的扩展项；指针区分「没推」和 0。
+	Odo     *float64 `json:"odo"`     // 总里程 km
+	SOC     *float64 `json:"soc"`     // 电量 %
+	Range   *float64 `json:"range"`   // 续航 km（WLTP/CLTC）
+	Outside *float64 `json:"outside"` // 车外温度 ℃
 }
 
 func loadExt(path string, ttl time.Duration) (ExtData, time.Duration) {

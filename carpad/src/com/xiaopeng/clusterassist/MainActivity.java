@@ -17,7 +17,10 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -57,6 +60,8 @@ public class MainActivity extends Activity {
     private SeekBar sbLyricSize;
     /** 同步滑杆时抑制 onProgressChanged，避免 setMax 的 0 进度把当前值写成 80% */
     private boolean syncingLyricSize;
+    private static final String[] BOTTOM_IDS = {"odo", "tripKm", "tripMin", "tripAvg", "tripKwh", "soc", "range", "outside"};
+    private static final String[] BOTTOM_NAMES = {"总里程", "启动后里程", "启动后时间", "平均车速", "平均能耗", "电量", "续航", "车外温度"};
     /** 「恢复默认位置」按钮：锁定歌词位置时置灰，避免绕过锁定 */
     private TextView btnLyricReset;
     private TextView btnStart, btnStop;
@@ -570,23 +575,32 @@ public class MainActivity extends Activity {
         swTpmsHi = (PillSwitch) r6.getTag();
         p.addView(ui.pair(r3, r6));
 
-        // 底部中央区域：里程 / 时间 / 平均车速 / 平均能耗
-        p.addView(ui.group("底部中央区域"));
-        LinearLayout d1 = toggle("里程", "", "启动后距离", prefs.tripDist,
-                new Setter() { @Override public void set(boolean v) { prefs.tripDist = v; onTripSwitch(v); } });
-        swTripDist = (PillSwitch) d1.getTag();
-        LinearLayout d2 = toggle("时间", "", "启动后时长", prefs.tripTime,
-                new Setter() { @Override public void set(boolean v) { prefs.tripTime = v; onTripSwitch(v); } });
-        swTripTime = (PillSwitch) d2.getTag();
-        p.addView(ui.pair(d1, d2));
-
-        LinearLayout d3 = toggle("平均车速", "", "启动后平均车速", prefs.tripSpeed,
-                new Setter() { @Override public void set(boolean v) { prefs.tripSpeed = v; onTripSwitch(v); } });
-        swTripSpeed = (PillSwitch) d3.getTag();
-        LinearLayout d4 = toggle("平均能耗", "", "启动后能耗均值", prefs.tripKwh,
-                new Setter() { @Override public void set(boolean v) { prefs.tripKwh = v; onTripSwitch(v); } });
-        swTripKwh = (PillSwitch) d4.getTag();
-        p.addView(ui.pair(d3, d4));
+        // 底部中央区域：4 个数据槽位，最多勾选 4 项
+        p.addView(ui.group("底部数据行（最多选 4 项）"));
+        p.addView(ui.hint("勾选要显示的项，最多 4 项；按下面顺序从左到右排列。"
+                + "总里程/电量/续航/车外温度来自车机常驻代理，其余来自仪表行程；无数据时显示 --。"));
+        LinearLayout pending = null;
+        for (int i = 0; i < BOTTOM_IDS.length; i++) {
+            final String bid = BOTTOM_IDS[i];
+            final PillSwitch[] sw = new PillSwitch[1];
+            LinearLayout row = toggle(BOTTOM_NAMES[i], "", "", bottomSelected(bid),
+                    new Setter() { @Override public void set(boolean v) {
+                        if (v && bottomSelectedCount() >= 4) {
+                            toast("底部最多同时选 4 项");
+                            if (sw[0] != null) sw[0].setCheckedSilently(false);
+                            return;
+                        }
+                        setBottomSelected(bid, v);
+                    } });
+            sw[0] = (PillSwitch) row.getTag();
+            if (i % 2 == 0) {
+                pending = row;
+            } else {
+                p.addView(ui.pair(pending, row));
+                pending = null;
+            }
+        }
+        if (pending != null) p.addView(ui.pair(pending, null));
 
         // 导航地图区域
         p.addView(ui.group("导航地图区域"));
@@ -735,33 +749,10 @@ public class MainActivity extends Activity {
                 } }));
 
         LinearLayout lb = toggle("歌词显示在下方", "旧版",
-                "只对旧版模式生效：打开后歌词移到仪表底部中央（原里程/平均/能耗的位置），显示两行歌词，"
-                        + "并自动关闭「里程/时间/平均车速/平均能耗」四个开关。",
+                "只对旧版模式生效：打开后歌词移到仪表底部中央（原底部数据行的位置），显示两行歌词；"
+                        + "底部 4 项会自动让位。",
                 prefs.lyricBottom,
-                new Setter() {
-                    @Override public void set(boolean v) {
-                        prefs.lyricBottom = v;
-                        if (v) {
-                            tripBackup = (prefs.tripDist ? 1 : 0) | (prefs.tripTime ? 2 : 0)
-                                    | (prefs.tripSpeed ? 4 : 0) | (prefs.tripKwh ? 8 : 0);
-                            prefs.tripDist = false;
-                            prefs.tripTime = false;
-                            prefs.tripSpeed = false;
-                            prefs.tripKwh = false;
-                            syncTripSwitches();
-                            toast("歌词已移到下方，行程行四个开关已自动关闭");
-                        } else {
-                            int m = tripBackup >= 0 ? tripBackup : 15;
-                            prefs.tripDist = (m & 1) != 0;
-                            prefs.tripTime = (m & 2) != 0;
-                            prefs.tripSpeed = (m & 4) != 0;
-                            prefs.tripKwh = (m & 8) != 0;
-                            tripBackup = -1;
-                            syncTripSwitches();
-                            toast("歌词回到左上，行程行已恢复");
-                        }
-                    }
-                });
+                new Setter() { @Override public void set(boolean v) { prefs.lyricBottom = v; } });
         swLyricBottom = (PillSwitch) lb.getTag();
         p.addView(ui.pair(lb, null));
 
@@ -1804,6 +1795,27 @@ public class MainActivity extends Activity {
         if (swLyricBottom != null) swLyricBottom.setCheckedSilently(false);
         syncing = old;
         toast("行程行已重新启用，歌词回到左上");
+    }
+
+    private boolean bottomSelected(String id) {
+        for (String it : prefs.bottomItems) if (id.equals(it)) return true;
+        return false;
+    }
+
+    private int bottomSelectedCount() {
+        int n = 0;
+        for (String it : prefs.bottomItems) if (it != null && !it.isEmpty()) n++;
+        return n;
+    }
+
+    private void setBottomSelected(String id, boolean on) {
+        java.util.List<String> sel = new ArrayList<>();
+        for (String it : prefs.bottomItems) if (it != null && !it.isEmpty()) sel.add(it);
+        if (on) { if (!sel.contains(id)) sel.add(id); } else sel.remove(id);
+        String[] out = {"", "", "", ""};
+        int n = 0;
+        for (String cid : BOTTOM_IDS) if (sel.contains(cid) && n < 4) out[n++] = cid;
+        prefs.bottomItems = out;
     }
 
     private PillSwitch addToggle(LinearLayout page, String title, String tag, String desc,
