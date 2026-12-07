@@ -281,26 +281,12 @@ func paintTPMS(cv *canvas, cfg Config, s snapshot, car carRect, park bool, P pal
 		} else {
 			cv.hline(p.anchorX, p.anchorX+p.lineLen, p.lineY, P.line)
 		}
-		if park {
-			// 驻车：温度压在压力下面，空间充裕
-			if d.tempOK {
-				cv.drawTemp(d.temp, p.anchorX, p.tempY, p.tempFS, P.label, align)
-			} else {
-				cv.drawText("--", p.anchorX, p.tempY, p.tempFS, P.label, align, false)
-			}
+		// P/D 统一上下结构：胎温在对应胎压下方（参考项目 P7ClusterAssist 的 D 档版式）。
+		// 不再把温度横放到压力同一行，避免与压力/相邻车模元素抢横向空间。
+		if d.tempOK {
+			cv.drawTemp(d.temp, p.anchorX, p.tempY, p.tempFS, P.label, align)
 		} else {
-			// 行驶：紧凑布局行距只有 15px，温度改到压力同一行，避免上下行打架
-			tfs := p.fs * 0.62
-			tstr := "--"
-			if d.tempOK {
-				tstr = fmt.Sprintf("%.0f℃", d.temp)
-			}
-			gap := p.fs * 0.28
-			if p.left {
-				cv.drawText(tstr, p.anchorX-p.fs*2.05-gap, p.baseY, tfs, P.label, -1, false)
-			} else {
-				cv.drawText(tstr, p.anchorX+p.fs*2.05+gap, p.baseY, tfs, P.label, 1, false)
-			}
+			cv.drawText("--", p.anchorX, p.tempY, p.tempFS, P.label, align, false)
 		}
 	}
 }
