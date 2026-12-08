@@ -25,6 +25,18 @@ public class Prefs {
     public boolean tl = true;
     /** 调试：不读真实日志，本地循环造红/绿/黄相位，停车时也能看版式与读秒 */
     public boolean tlDemo = false;
+    /** 每次上车（车机开机/屏幕点亮）自动重启红绿灯 App，恢复它的 SDK 日志 */
+    public boolean tlAutoRestart = false;
+    /** 瞬时功率条：仪表本地 DBus 直读功率，画在左侧窄条（数字+单位+能量柱+括号槽） */
+    public boolean pwrBar = false;
+    /** 功率条放右侧（默认左侧） */
+    public boolean pwrRight = false;
+    /** 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘 */
+    public boolean alt = false;
+    /** 海拔放左侧（默认右侧，与功率条默认对面） */
+    public boolean altLeft = false;
+    /** 仪表硬件性能调试窗（帧率/绘制耗时/CPU/内存/温度） */
+    public boolean perfDebug = false;
     /** 歌词改到仪表底部中央（原行程行位置）：只显示两行、不显示歌名，且行程行让位 */
     public boolean lyricBottom = false;
     /** 左上歌词三行滚动 + 当前行跑马灯；关掉恢复旧版静态布局 */
@@ -108,6 +120,12 @@ public class Prefs {
         p.lyric = sp.getBoolean("lyric", true);
         p.tl = sp.getBoolean("tl", true);
         p.tlDemo = sp.getBoolean("tlDemo", false);
+        p.tlAutoRestart = sp.getBoolean("tlAutoRestart", false);
+        p.pwrBar = sp.getBoolean("pwrBar", false);
+        p.pwrRight = sp.getBoolean("pwrRight", false);
+        p.alt = sp.getBoolean("alt", false);
+        p.altLeft = sp.getBoolean("altLeft", false);
+        p.perfDebug = sp.getBoolean("perfDebug", false);
         p.lyricBottom = sp.getBoolean("lyricBottom", false);
         p.lyricScroll = sp.getBoolean("lyricScroll", true);
         p.lyricCard = sp.getBoolean("lyricCard", true);
@@ -169,6 +187,12 @@ public class Prefs {
         e.putBoolean("lyric", lyric);
         e.putBoolean("tl", tl);
         e.putBoolean("tlDemo", tlDemo);
+        e.putBoolean("tlAutoRestart", tlAutoRestart);
+        e.putBoolean("pwrBar", pwrBar);
+        e.putBoolean("pwrRight", pwrRight);
+        e.putBoolean("alt", alt);
+        e.putBoolean("altLeft", altLeft);
+        e.putBoolean("perfDebug", perfDebug);
         e.putBoolean("lyricBottom", lyricBottom);
         e.putBoolean("lyricScroll", lyricScroll);
         e.putBoolean("lyricCard", lyricCard);
@@ -214,6 +238,12 @@ public class Prefs {
         p.master = master; p.tpmsP = tpmsP; p.tpmsD = tpmsD; p.volt = volt; p.cabin = cabin;
         p.bsd = bsd; p.nav = nav; p.lyric = lyric; p.lyricBottom = lyricBottom; p.lyricScroll = lyricScroll; p.lyricCard = lyricCard; p.lyricLeft = lyricLeft; p.navLeft = navLeft; p.popupHide = popupHide; p.lyricBg = lyricBg; p.lyricHideOnPause = lyricHideOnPause; p.lyricCenter = lyricCenter; p.lyricLock = lyricLock; p.chargePage = chargePage; p.chargeDebug = chargeDebug; p.chargeWarnPreview = chargeWarnPreview; p.chargeStatePreview = chargeStatePreview; p.tl = tl;
         p.tlDemo = tlDemo;
+        p.tlAutoRestart = tlAutoRestart;
+        p.pwrBar = pwrBar;
+        p.pwrRight = pwrRight;
+        p.alt = alt;
+        p.altLeft = altLeft;
+        p.perfDebug = perfDebug;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
         p.bottomItems = bottomItems.clone();
@@ -284,6 +314,11 @@ public class Prefs {
                 + "\"chargeStatePreview\":" + chargeStatePreview + ","
                 + "\"trip\":{\"dist\":" + tripDist + ",\"time\":" + tripTime
                 + ",\"speed\":" + tripSpeed + ",\"kwh\":" + tripKwh + "},"
+                + "\"pwrBar\":" + pwrBar + ","
+                + "\"pwrLeft\":" + (!pwrRight) + ","
+                + "\"alt\":" + alt + ","
+                + "\"altLeft\":" + altLeft + ","
+                + "\"perfDebug\":" + perfDebug + ","
                 + "\"debug\":" + debug + "},"
                 + "\"zoom\":{\"speed\":" + fmt(zoomSpeed) + ",\"ms\":" + fmt(zoomMs) + "},"
                 + "\"dayNight\":\"" + dayNight + "\","

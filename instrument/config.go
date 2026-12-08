@@ -78,7 +78,17 @@ type FeatureCfg struct {
 	// LyricCard 歌词改为底部音乐卡（歌名/歌手 + 三行歌词，自动左右）。
 	// 缺失按开；显式 false 回到旧版左上角可拖拽歌词。
 	LyricCard *bool `json:"lyricCard"`
-	Debug     bool  `json:"debug"` // 调试信息
+	// PwrBar 瞬时功率条：仪表本地 DBus 直读功率，画在窄条（数字+单位+能量柱+括号槽）。
+	PwrBar bool `json:"pwrBar"`
+	// PwrLeft 功率条在左侧（缺失按左；右位=中线镜像）。用指针区分「缺失」和「明确右」。
+	PwrLeft *bool `json:"pwrLeft"`
+	// Alt 海拔高度仪：屏幕边缘刻度带 + 读数。数据来自车机 GPS（ext.altM）。
+	Alt bool `json:"alt"`
+	// AltLeft 海拔在左侧（缺失按右：与功率条默认分居两侧）。
+	AltLeft *bool `json:"altLeft"`
+	// PerfDebug 硬件性能调试窗：帧率/绘制耗时/CPU/内存/温度，实时叠加在仪表上。
+	PerfDebug bool `json:"perfDebug"`
+	Debug     bool `json:"debug"` // 调试信息
 }
 
 type ZoomCfg struct {
@@ -149,6 +159,17 @@ func (c Config) LinkEnabled() bool {
 func (f FeatureCfg) popupHide() bool   { return f.PopupHide == nil || *f.PopupHide }
 func (f FeatureCfg) lyricScroll() bool { return f.LyricScroll == nil || *f.LyricScroll }
 func (f FeatureCfg) lyricCard() bool   { return f.LyricCard == nil || *f.LyricCard }
+
+// pwrLeft 功率条是否在左侧。缺失按左（旧配置没有该字段）。
+func (f FeatureCfg) pwrLeft() bool { return f.PwrLeft == nil || *f.PwrLeft }
+
+// altLeft 海拔是否在左侧。缺失时与功率条分居两侧（两条竖带不能重叠）。
+func (f FeatureCfg) altLeft() bool {
+	if f.AltLeft != nil {
+		return *f.AltLeft
+	}
+	return !f.pwrLeft()
+}
 func (c Config) lyricLeft() bool       { return c.LyricLeft == nil || *c.LyricLeft }
 
 func boolPtr(b bool) *bool { return &b }
@@ -440,6 +461,14 @@ type ExtTL struct {
 	Phases []ExtTLPhase `json:"phases"` // 单个路口最多三组
 }
 
+// ExtAppt 预约充电开始时间（时/分）
+type ExtAppt struct {
+	On  bool      `json:"on"`  // 预约开关（TBOX_APPOINT_CHG_SET[0] != 0）
+	H   int       `json:"h"`
+	M   int       `json:"m"`
+	Raw []float64 `json:"raw"` // 原始数组，诊断用
+}
+
 type ExtData struct {
 	TS    int64     `json:"ts"`    // 写入时间（毫秒）
 	Volt  *float64  `json:"volt"`  // 12V 电压
@@ -458,6 +487,13 @@ type ExtData struct {
 	SOC     *float64 `json:"soc"`     // 电量 %
 	Range   *float64 `json:"range"`   // 续航 km（WLTP/CLTC）
 	Outside *float64 `json:"outside"` // 车外温度 ℃
+	// AltM 海拔（m）：车机 GPS 高程，NaN/缺失=无定位。指针区分"没推"和"0m"。
+	AltM *float64 `json:"altM"`
+	// Appt 预约充电开始时间（车机 CarProperty TBOX_APPOINT_CHG_SET）。
+	// 仪表总线的 get_host_tbox_appoint_chg_set_hour/min 在本车读不到，只能靠这条。
+	Appt *ExtAppt `json:"appt"`
+	// SatN 参与定位的卫星数（海拔带顶部小图标旁显示）
+	SatN *int `json:"satN"`
 }
 
 func loadExt(path string, ttl time.Duration) (ExtData, time.Duration) {
@@ -524,6 +560,19 @@ type statusDoc struct {
 	TpmsSrc       string    `json:"tpmsSrc"` // bus=仪表总线(0.1bar) / car=车机CarProperty(0.01bar)
 	Temp          []float64 `json:"temp"`    // ℃，无效为 -999
 	Volt          float64   `json:"volt"`
+	PwrRaw        float64   `json:"pwrRaw"`  // 瞬时功率原始读数（诊断用）
+	PwrOK         bool      `json:"pwrOk"`   // 标量读取是否成功
+	PwrArr        []float64 `json:"pwrArr"`  // 数组解包结果（诊断用）
+	AltM          float64   `json:"altM"`    // 海拔 m（-99999=无效）
+	ChgRawVolt    []float64 `json:"chgVoltArr"`
+	ChgRawCur     []float64 `json:"chgCurArr"`
+	ChgRawPow     []float64 `json:"chgPowArr"`
+	ChgApptH      int       `json:"chgApptH"`
+	ChgApptRaw    []float64 `json:"chgApptRaw"`
+	ChgApptOn     bool      `json:"chgApptOn"`
+	ChgApptM      int       `json:"chgApptM"`
+	ChgPageOn     bool      `json:"chgPageOn"`
+	AltOK         bool      `json:"altOk"`   // 海拔是否有效
 	Cabin         float64   `json:"cabin"`
 	TripKm        float64   `json:"tripKm"`
 	TripMin       float64   `json:"tripMin"`
@@ -661,6 +710,16 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	if s.voltOK {
 		doc.Volt = s.volt
 	}
+	doc.PwrRaw = s.pwr
+	doc.ChgRawVolt, doc.ChgRawCur, doc.ChgRawPow = s.chgRawVolt, s.chgRawCur, s.chgRawPow
+	doc.ChgApptH, doc.ChgApptM, doc.ChgPageOn = s.chg.apptH, s.chg.apptM, s.chg.pageOn
+	doc.ChgApptRaw, doc.ChgApptOn = s.extApptRaw, s.extApptOn
+	if s.altOK {
+		doc.AltM, doc.AltOK = s.altM, true
+	} else {
+		doc.AltM = -99999
+	}
+	doc.PwrOK = s.pwrOK
 	if s.cabinOK {
 		doc.Cabin = s.cabin
 	}

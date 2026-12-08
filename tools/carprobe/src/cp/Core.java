@@ -41,6 +41,11 @@ public final class Core implements AutoCloseable {
         // 2026-12-01 从 carpad/assets/p7volt.jar 反解并在本车核对：12V 电压与左右盲区。
         // 这三项原来走「一次性 p7volt.Probe」，每样本 0.95 s；并入常驻表后同一周期即可读到。
         p.put("volt", 0x21601215); p.put("bsd_l", 0x21402624); p.put("bsd_r", 0x21402623);
+        // 预约充电设置 / 预约倒计时（车机 CarProperty；仪表 DBus 那两个 appoint 属性读不到）
+        p.put("appt_set", 0x21411023); p.put("appt_cd", 0x21411031);
+        // 注：海拔不走 CarProperty——本车无 IMU_UBXPVT1(0x21613603，实测 err=14)，
+        // SCU_LOCAT_DATA / IMU_SCULOCAT_CARSPEED 也不带可直接用的海拔。
+        // 海拔改由车机 App 侧 LocationManager 取 GPS altitude（见 PushService.altTick）。
         PROPERTIES = Collections.unmodifiableMap(p);
     }
     private static final class State {

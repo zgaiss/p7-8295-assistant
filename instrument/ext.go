@@ -33,6 +33,29 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 	} else {
 		b.s.voltOK = false
 	}
+	// 海拔：车机 GPS 高程。范围门与参考实现一致（-500~9000m），越界当无效。
+	if ext.AltM != nil && *ext.AltM > -500 && *ext.AltM < 9000 {
+		b.s.altM, b.s.altOK = *ext.AltM, true
+	} else {
+		b.s.altOK = false
+	}
+	if ext.Appt != nil && ext.Appt.H >= 0 && ext.Appt.H <= 23 && ext.Appt.M >= 0 && ext.Appt.M <= 59 &&
+		ext.Appt.On {
+		b.s.extApptH, b.s.extApptM = ext.Appt.H, ext.Appt.M
+		b.s.extApptOn = true
+	} else {
+		b.s.extApptH, b.s.extApptM = -1, -1
+		b.s.extApptOn = false
+	}
+	b.s.extApptRaw = nil
+	if ext.Appt != nil {
+		b.s.extApptRaw = ext.Appt.Raw
+	}
+	if ext.SatN != nil && *ext.SatN >= 0 {
+		b.s.satN = *ext.SatN
+	} else {
+		b.s.satN = -1
+	}
 	if ext.Odo != nil && *ext.Odo > 0 {
 		b.s.odo, b.s.odoOK = *ext.Odo, true
 	} else {

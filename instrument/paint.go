@@ -240,8 +240,19 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if !hideLyric {
 		drawn.lyric = paintLyric(cv, cfg, s, night, applyT)
 	}
+	// 瞬时功率条画在最后（在音乐卡/导航卡之上，避免被盖住）。
+	if cfg.Features.PwrBar {
+		paintPwrBar(cv, s.pwr, !cfg.Features.pwrLeft(), night)
+	}
+	// 海拔高度仪：屏幕边缘竖带，与功率条分居两侧。
+	if cfg.Features.Alt {
+		paintAltimeter(cv, s.altM, s.altOK, s.satN, cfg.Features.altLeft(), night)
+	}
 	if cfg.Features.Debug {
 		paintDebug(cv, cfg, s, park, tAnim, night)
+	}
+	if cfg.Features.PerfDebug {
+		paintPerf(cv, cfg, s, night)
 	}
 }
 
@@ -281,12 +292,27 @@ func paintTPMS(cv *canvas, cfg Config, s snapshot, car carRect, park bool, P pal
 		} else {
 			cv.hline(p.anchorX, p.anchorX+p.lineLen, p.lineY, P.line)
 		}
-		// P/D 统一上下结构：胎温在对应胎压下方（参考项目 P7ClusterAssist 的 D 档版式）。
-		// 不再把温度横放到压力同一行，避免与压力/相邻车模元素抢横向空间。
-		if d.tempOK {
-			cv.drawTemp(d.temp, p.anchorX, p.tempY, p.tempFS, P.label, align)
+		if park {
+			// 驻车：温度压在压力下面，空间充裕
+			if d.tempOK {
+				cv.drawTemp(d.temp, p.anchorX, p.tempY, p.tempFS, P.label, align)
+			} else {
+				cv.drawText("--", p.anchorX, p.tempY, p.tempFS, P.label, align, false)
+			}
 		} else {
-			cv.drawText("--", p.anchorX, p.tempY, p.tempFS, P.label, align, false)
+			// 行驶：紧凑布局行距只有 15px，温度改到压力同一行，避免上下行打架。
+			// 2.22.25 曾改成上下结构，但车速提升后数据缩小会挤成一团，故恢复横置。
+			tfs := p.fs * 0.62
+			tstr := "--"
+			if d.tempOK {
+				tstr = fmt.Sprintf("%.0f℃", d.temp)
+			}
+			gap := p.fs * 0.28
+			if p.left {
+				cv.drawText(tstr, p.anchorX-p.fs*2.05-gap, p.baseY, tfs, P.label, -1, false)
+			} else {
+				cv.drawText(tstr, p.anchorX+p.fs*2.05+gap, p.baseY, tfs, P.label, 1, false)
+			}
 		}
 	}
 }
@@ -811,6 +837,79 @@ func paintDebug(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	line(5, fmt.Sprintf("NAV age=%dms  BSD L=%v R=%v  dy=%.0f", s.navAgeMs, s.bsdL, s.bsdR, cfg.Layout.DY), dim)
 }
 
+// paintPerf 硬件性能调试窗：与盲区调试窗同款式（圆角半透明面板）。
+// 版式改成「两列 标签+值」——原来一行塞长句，字挤在一起不好读。
+// 默认贴左上角；盲区调试窗也开着时下移一行窗高避让。
+func paintPerf(cv *canvas, cfg Config, s snapshot, night bool) {
+	pf := perfSnapshot()
+	x0, y0 := 24.0, 40.0
+	if cfg.Features.Debug {
+		y0 = 200.0
+	}
+	const w, rowH = 620.0, 30.0
+	h := rowH*5 + 26
+	cv.blendPanel(x0, y0, x0+w, y0+h, panelBG)
+
+	keyCol := color.RGBA{0x8A, 0x97, 0xA0, 0xFF} // 标签：灰
+	valCol := color.RGBA{0xE8, 0xF0, 0xF4, 0xFF} // 值：亮
+	okCol := color.RGBA{0x2B, 0xD8, 0x8F, 0xFF}
+	warnCol := color.RGBA{0xE4, 0xAB, 0x6F, 0xFF}
+	badCol := color.RGBA{0xFF, 0x5A, 0x5A, 0xFF}
+	faint := color.RGBA{0x5A, 0x66, 0x72, 0xFF}
+
+	// 一列里画「标签 值」；col0 是标签左缘，valDx 是值相对标签的偏移
+	cell := func(col0, rowY float64, label, val string, valColor color.RGBA) {
+		cv.drawText(label, col0, rowY, 15, keyCol, 1, false)
+		cv.drawText(val, col0+76, rowY, 17, valColor, 1, false)
+	}
+
+	fpsColor := okCol
+	if pf.FPS > 0 && pf.FPS < 10 {
+		fpsColor = badCol
+	} else if pf.FPS > 0 && pf.FPS < 20 {
+		fpsColor = warnCol
+	}
+	cpuColor := okCol
+	if pf.CPU >= 85 {
+		cpuColor = badCol
+	} else if pf.CPU >= 65 {
+		cpuColor = warnCol
+	}
+	memColor := okCol
+	if pf.MemTotal > 0 {
+		if r := pf.MemUsedMB / pf.MemTotal; r > 0.9 {
+			memColor = badCol
+		} else if r > 0.75 {
+			memColor = warnCol
+		}
+	}
+
+	row := func(i int) float64 { return y0 + 30 + float64(i)*rowH }
+	const colL, colR = 0.0, 320.0 // 右列相对面板左缘的偏移
+
+	cell(x0+colL, row(0), "帧  率", fmt.Sprintf("%.1f 帧/秒", pf.FPS), fpsColor)
+	cell(x0+colR, row(0), "峰  值", fmt.Sprintf("%d ms", pf.LoopMaxMs), valCol)
+
+	cell(x0+colL, row(1), "绘  制", fmt.Sprintf("%d ms", pf.DrawMs), valCol)
+	cell(x0+colR, row(1), "帧  数", fmt.Sprintf("%d", s.frames), valCol)
+
+	cell(x0+colL, row(2), "处理器", fmt.Sprintf("%.0f%%", pf.CPU), cpuColor)
+	cell(x0+colR, row(2), "温  度", fmt.Sprintf("%.0f°C", pf.TempC), valCol)
+
+	cell(x0+colL, row(3), "内  存", fmt.Sprintf("%.0f / %.0f MB", pf.MemUsedMB, pf.MemTotal), memColor)
+	cell(x0+colR, row(3), "占  用", fmt.Sprintf("%.0f MB", pf.RSSMB), valCol)
+
+	cell(x0+colL, row(4), "上  屏", fmt.Sprintf("画面 %d / 上屏 %d ms", pf.PaintMs, pf.BlitMs), valCol)
+	age := "--"
+	if !pf.At.IsZero() {
+		age = fmt.Sprintf("%.1f s", time.Since(pf.At).Seconds())
+	}
+	cell(x0+colR, row(4), "采  样", age, faint)
+
+	// 右上角版本号（不占正文行）
+	cv.drawText(appVersion, x0+w-14, y0+26, 13, faint, -1, false)
+}
+
 func fmt1(v float64) string {
 	if math.IsNaN(v) || v < 0 {
 		return "--"
@@ -1039,6 +1138,17 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 	}
 
 	rows := lyricRows(at, anim)
+	// 当前行折行数：>=2 行时占掉"下一行"的位置，下一行预览让位不画。
+	curLines := 0
+	for _, row := range rows {
+		if row.role == 1 && row.live {
+			curLines = len(wrapLyric(strings.TrimSpace(row.text), curFS, maxW))
+			break
+		}
+	}
+	// 当前行优先：1 行=原三行窗口；2 行=顶掉下一行；3 行=上下两行都顶掉。
+	hideNext := curLines >= 2
+	hidePrev := curLines >= 3
 	minAt := 1.0
 	for _, row := range rows {
 		if row.live && strings.TrimSpace(row.text) != "" && row.yAt < minAt {
@@ -1049,6 +1159,10 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 	now := time.Now()
 	for _, row := range rows {
 		if !row.live || row.yAt < -0.4 || row.yAt > 2.4 {
+			continue
+		}
+		// 当前行折行占满时，预览行依次让位：先下一行，还不够连上一行也顶掉。
+		if hideNext && row.role == 2 || hidePrev && row.role == 0 {
 			continue
 		}
 		text := strings.TrimSpace(row.text)
@@ -1071,18 +1185,29 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 				col = mixColor(p.dim, p.accent, at)
 			}
 		}
-		y := baseY + row.yAt*pitch
-		// 只有开启滚动动画时才跑马灯；关闭动画时缩字号尽量显示全，仍放不下再省略。
-		if row.role == 1 && !anim && lyricTextWidth(text, size) > maxW && cfg.Features.lyricScroll() {
+		// 当前行折成 3 行时向上借用一行起始位，正好铺满 prev/cur/next 三个位置；
+		// 1~2 行时维持原锚点向下展开。
+		yAt := row.yAt
+		if row.role == 1 && curLines >= 3 {
+			yAt -= 1
+		}
+		y := baseY + yAt*pitch
+		// 当前行超宽优先折行完整显示（不跑马灯、不缩不省）；
+		// 只有行本身折不动（单个词超宽）时，才退回跑马灯兜底。
+		if row.role == 1 && !anim && !hideNext && lyricTextWidth(text, size) > maxW &&
+				cfg.Features.lyricScroll() {
 			off := lyricMarqueeOffset(lyricTextWidth(text, size), maxW, lyrRoll.lineStart, now)
 			cv.drawLyricText(text, x0+pad-off, y, size, col, 1, 0)
 			continue
 		}
-		minRatio := 0.8
+		// 当前行优先：不缩小、不省略，单行放不下就按词折到下一行（wrapLyric）。
+		// 折行用正常行距 pitch，第二行正好落在"下一行"位置（该行已让位不画）。
+		// 上下两行保持原来的缩字号+省略，三行都居中（align=0，cx 为中心锚点）。
 		if row.role == 1 {
-			minRatio = 0.72
-		}
-		if t, sz := fitLyricLineScale(text, size, maxW, minRatio); t != "" {
+			maxLines := curLines
+			if maxLines > 3 { maxLines = 3 }
+			cv.drawLyricWrapped(text, cx, y, size, pitch, maxW, col, 0, maxLines)
+		} else if t, sz := fitLyricLineScale(text, size, maxW, 0.8); t != "" {
 			cv.drawLyricText(t, cx, y, sz, col, 0, 0)
 		}
 	}

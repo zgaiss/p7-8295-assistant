@@ -2,6 +2,8 @@ package main
 
 // 运行时数据快照（采集线程写、渲染线程读，统一在 box.mu 下）
 
+import "time"
+
 // lyricInfo 当前歌词行（车机通过 ext.json 推来）
 type lyricInfo struct {
 	cur, next, title, artist string
@@ -85,7 +87,8 @@ type chargeInfo struct {
 	chgPwLimit             int // host-esocmaxchg-pwlimit
 	portL, portR           int // host-bcm-l/r-charger-port（左右枪口插枪）
 	portLFault, portRFault int // host-bcm-chargeport-left-fault / echargeport-right-fault
-	apptH, apptM           int // host-tbox-appoint-chg-set-hour / min（预约充电）
+	apptH, apptM           int  // host-tbox-appoint-chg-set-hour / min（预约充电）
+	apptOn                 bool // 预约开关（车机 TBOX_APPOINT_CHG_SET[0] != 0）
 	voltLevel              int // host-echarge-voltage-level
 	batPrepMin             int // host-ebat-prepare-time（电池预处理剩余时间）
 	alarmID                int // host-ealarm-id（整车告警号）
@@ -120,6 +123,19 @@ type snapshot struct {
 
 	volt   float64
 	voltOK bool
+	pwr    float64 // 整车瞬时功率 kW（仪表本地 DBus get_host_vcu_veh_pwr_disp）
+	pwrOK  bool      // pwr 是否读成功（诊断：区分"读不到"与"真为0"）
+	pwrSeenAt time.Time // 功率最后一次成功读取的时刻
+	// 充电原始读数（诊断用：确认 getAD 数组里哪一位才是真实电压/电流/功率）
+	chgRawVolt, chgRawCur, chgRawPow []float64
+	// 车机 ext 推来的预约时间（仪表总线那两项读不到时的唯一来源）
+	extApptH, extApptM int
+	extApptOn          bool
+	extApptRaw         []float64
+	altM   float64   // 海拔 m（车机 GPS 推来）
+	altOK  bool      // 海拔是否有效
+	satN   int       // 卫星数（-1=未知）
+	pwrArr []float64 // 数组形态解包结果（诊断用）
 
 	nav      navInfo
 	navOK    bool

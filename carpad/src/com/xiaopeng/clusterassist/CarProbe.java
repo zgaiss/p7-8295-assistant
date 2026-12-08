@@ -53,6 +53,10 @@ public final class CarProbe {
     private static volatile float cabin = Float.NaN;
     private static volatile float tpmsFl = Float.NaN, tpmsFr = Float.NaN, tpmsRl = Float.NaN, tpmsRr = Float.NaN;
     private static volatile float odo = Float.NaN, soc = Float.NaN, rangeKm = Float.NaN, outside = Float.NaN;
+    /** 预约充电：车机 TBOX_APPOINT_CHG_SET 解析结果（仪表 DBus 那两项读不到） */
+    static volatile boolean apptSet = false, apptOn = false;
+    static volatile int apptH = -1, apptM = -1;
+    static volatile org.json.JSONArray apptRaw = null; // 原始 [2,22,0,31,63]，诊断用
     private static volatile long at;
     private static long nextEnsure;
     private static long lastLogAt;
@@ -201,6 +205,17 @@ public final class CarProbe {
         float rg = number(props, "range_wltp");
         if (Float.isNaN(rg)) rg = number(props, "range_cltc");
         float ot = number(props, "outside_temp");
+        // 预约充电设置：车机 CarProperty TBOX_APPOINT_CHG_SET(0x21411023)
+        // 实测 [2, 22, 0, 31, 63] → [0]=开关(2=已设置)、[1]=时、[2]=分。
+        // 仪表 DBus 的 get_host_tbox_appoint_chg_set_hour/min 在本车读不到，所以走车机侧。
+        org.json.JSONArray ap = array(props, "appt_set");
+        if (ap != null && ap.length() >= 3) {
+            apptSet = true;
+            apptOn = ap.optInt(0) != 0;
+            apptH = ap.optInt(1);
+            apptM = ap.optInt(2);
+            apptRaw = ap;
+        }
         if (!Float.isNaN(v)) volt = v;
         if (!Float.isNaN(c)) cabin = c;
         if (!Float.isNaN(od) && od > 0) odo = od;
@@ -223,6 +238,20 @@ public final class CarProbe {
         double d = o.optDouble("v", Double.NaN);
         if (Double.isNaN(d) || Double.isInfinite(d)) return Float.NaN;
         return (float) d;
+    }
+
+    /**
+     * 取一项数组属性。
+     *
+     * 不检查 st：本车 TBOX_APPOINT_CHG_SET 的 CarPropertyValue.status 恒为 15
+     * （不是标准 STATUS_AVAILABLE=0），按 0 过滤会把预约设置整个丢掉——
+     * 表现就是 ext 里永远没有 appt，仪表只能一直按"准备中/充电中"处理。
+     * 只要 v 是数组就采信。
+     */
+    private static org.json.JSONArray array(JSONObject props, String key) {
+        JSONObject o = props.optJSONObject(key);
+        if (o == null) return null;
+        return o.optJSONArray("v");
     }
 
     /** 探针给的是 kPa，仪表/状态里用 bar；超出合理区间视为无效 */
