@@ -100,6 +100,21 @@ func intOr(c *busCtx, m string) int {
 // firstRealValue 从 DBus double[] 里取第一个真实值：跳过 <= min 的标志位，
 // 也不取 max（快充数组后面会混入峰值/限值，取 max 会把实时值读成峰值）。
 // 慢充 [29.5,29.5] / 快充 [2,2,71.8,471.8,471.8] 都能拿到正确值。
+// pickVolt 从 get_host_echarge_voltage 的数组里挑真实电压。
+//
+// 实测该数组形如 [6, 0, 100]：第 0 位是模式码、100 是状态/百分比，
+// 没有一位是伏特。原来用 firstRealValue(min=50) 会把 100 当电压，
+// 于是显示 "100.0V / 0.6kW" 这种假数据（2026-12-09 车主发现）。
+// 交流桩 220V、直流 350~500V，用 150~800 做窗口把状态码挡在外面。
+func pickVolt(a []float64) float64 {
+	for _, v := range a {
+		if v >= 150 && v <= 800 {
+			return v
+		}
+	}
+	return 0
+}
+
 func firstRealValue(a []float64, min float64) float64 {
 	for _, v := range a {
 		if v > min {
@@ -181,6 +196,13 @@ func deriveState(ci chargeInfo, prev chgState) chgState {
 	if ci.mcu == int(mcuDone) {
 		return chgDone
 	}
+	// 预约等待优先于电流判定。
+	// 本车预约状态下桩仍会送 6A 左右的小电流（实测 mcu=6 gun=1 cur=6.0），
+	// 原来先判电流就变成"充电中"，页面跟着显示充电功率/剩余时间——全是假的。
+	// 只有 MCU 明确报充电中（1/2）才算真在充。
+	if ci.apptValid() && plugged && ci.mcu != int(mcuChargingA) && ci.mcu != int(mcuChargingB) {
+		return chgAppoint
+	}
 	if ci.cur >= chgCurMinA {
 		return chgRunning
 	}
@@ -209,9 +231,13 @@ func deriveState(ci chargeInfo, prev chgState) chgState {
 	return chgIdle
 }
 
-// apptValid 预约充电时间是否有效（时/分都在合法范围且非 0:0）
+// apptValid 是否**处于预约等待**。
+//
+// 光有时/分不够：车机关掉预约后 TBOX_APPOINT_CHG_SET 仍会保留上次的 22:05，
+// 只按时间判会一直显示"预约充电"（2026-12-09 车主实测：关掉预约后仪表还在显预约）。
+// 必须以开关位（raw[0]!=0）为准。
 func (ci chargeInfo) apptValid() bool {
-	return ci.apptH >= 0 && ci.apptH <= 23 && ci.apptM >= 0 && ci.apptM <= 59 &&
+	return ci.apptOn && ci.apptH >= 0 && ci.apptH <= 23 && ci.apptM >= 0 && ci.apptM <= 59 &&
 		(ci.apptH != 0 || ci.apptM != 0)
 }
 
@@ -236,7 +262,7 @@ func stateTitle(st chgState, ch chargeInfo) string {
 	case chgError:
 		return "充电故障"
 	case chgAppoint:
-		return "定时充电"
+		return "预约充电" // 与原厂页一致
 	case chgHeating:
 		return "电池加热中"
 	case chgCooling:
@@ -460,6 +486,35 @@ func paintChargeBlock(cv *canvas, st chgState, ch chargeInfo, cfgTagShow bool, v
 	const xCol2 = 370.0
 	y := func(v float64) float64 { return v + vyOff }
 
+	// 预约态：原厂版式是「预约充电」+ 两列「充电开始时间 22:00 | 当前续航值 307km」。
+	// 整块垂直居中（屏幕 720，块视觉高约 210 → 顶约 255），避免偏上，
+	// 也顺便让开左上角的性能调试窗（24,40–216）——上一版标题 44px 在 y=110，
+	// 性能窗一开就把标题整行盖住了。
+	if st == chgAppoint {
+		// 注意：这里故意不用 y()——chargeVyOff=80 是给常规充电页标定的下移量，
+		// 预约块要真正垂直居中，所以用绝对坐标。
+		// 块范围约 248~466，视觉中心 ≈357，接近屏幕中线 360。
+		const aTitle, aSepT, aSepB, aHead, aVal, aTag = 292.0, 352.0, 472.0, 374.0, 452.0, 508.0
+		cv.drawText(stateTitle(st, ch), x0, aTitle, 44, chgTitleCol, 1, false)
+		cv.fillRect(340, aSepT, 341.5, aSepB, chgSep)
+		cv.drawText("充电开始时间", x0, aHead, 26, chgDim, 1, false)
+		if ch.apptValid() {
+			cv.drawText(fmt.Sprintf("%02d:%02d", ch.apptH, ch.apptM), x0, aVal, 64, chgWhite, 1, true)
+		} else {
+			cv.drawText("--:--", x0, aVal, 64, chgDim, 1, true)
+		}
+		cv.drawText("当前续航值", xCol2, aHead, 26, chgDim, 1, false)
+		if ch.rangeKm > 0 {
+			e := cv.drawText(fmt.Sprintf("%d", ch.rangeKm), xCol2, aVal, 64, chgWhite, 1, true)
+			cv.drawText("km", e+10, aVal, 28, chgWhite, 1, false)
+		} else {
+			cv.drawText("--", xCol2, aVal, 64, chgDim, 1, true)
+		}
+		if cfgTagShow {
+			cv.drawText(buildTag, x0, aTag, 20, chgDim, 1, false)
+		}
+		return
+	}
 	// 标题 44px
 	cv.drawText(stateTitle(st, ch), x0, y(110), 44, chgTitleCol, 1, false)
 
@@ -597,7 +652,7 @@ func debugStateAt(i int) chargeInfo {
 		return chargeInfo{ok: true, st: chgError, soc: 46, rangeKm: 223, gun: 2, portLFault: 1}
 	case 5:
 		return chargeInfo{ok: true, st: chgAppoint, soc: 46, rangeKm: 223, gun: 1,
-			apptH: 22, apptM: 30}
+			apptOn: true, apptH: 22, apptM: 30}
 	case 6:
 		return chargeInfo{ok: true, st: chgHeating, soc: 46, rangeKm: 210, gun: 1,
 			leftMin: 18, volt: 448.0, cur: 90.0, power: 40.3}

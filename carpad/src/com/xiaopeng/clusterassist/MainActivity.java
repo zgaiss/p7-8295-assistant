@@ -551,6 +551,33 @@ public class MainActivity extends Activity {
         swCabin = (PillSwitch) r5.getTag();
         p.addView(ui.pair(r4, r5));
 
+        // 瞬时功率条：仪表左侧窄条，数字+单位+能量柱+括号槽，随电门实时变化
+        p.addView(ui.group("瞬时功率条"));
+        LinearLayout pwSw = toggle("瞬时功率条", "", "仪表显示电机瞬时功率（+250/-150kW，放电蓝/回充青），需关闭原厂功率卡避免重影",
+                prefs.pwrBar,
+                new Setter() { @Override public void set(boolean v) { prefs.pwrBar = v; } });
+        p.addView(pwSw);
+        p.addView(toggle("功率条放右侧", "", "关闭=左侧（默认），打开=右侧；与海拔分居两侧，不会重叠",
+                prefs.pwrRight,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.pwrRight = v;
+                    // 两条竖带不能同侧：功率改到哪侧，海拔自动让到对面
+                    if (prefs.alt) prefs.altLeft = v;
+                }}));
+
+        // 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘
+        p.addView(ui.group("海拔高度仪"));
+        p.addView(toggle("海拔高度", "需定位授权", "仪表屏幕边缘显示海拔刻度带与读数（GPS 高程，1m≈8.8px）",
+                prefs.alt,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.alt = v;
+                    if (v && prefs.pwrRight && prefs.pwrBar) prefs.altLeft = true;
+                    if (v) ensureLocationPermission();
+                }}));
+        p.addView(toggle("海拔放左侧", "", "关闭=右侧（默认，与功率条分居两端）；打开=左侧",
+                prefs.altLeft,
+                new Setter() { @Override public void set(boolean v) { prefs.altLeft = v; } }));
+
         // 中央 SR 车模区域：胎压/胎温（P 档 / D 档）、盲区提醒
         p.addView(ui.group("中央SR车模区域"));
         LinearLayout r1 = toggle("胎压 / 胎温（P 档）", "", "停车界面车模四角分数显示", prefs.tpmsP,
@@ -1579,7 +1606,10 @@ public class MainActivity extends Activity {
         LinearLayout dbg = toggle("盲区调试", "", "盲区 C 型弧线恒显示（忽略真实盲区信号），仅用于观察显示效果", prefs.debug,
                 new Setter() { @Override public void set(boolean v) { prefs.debug = v; } });
         swDebug = (PillSwitch) dbg.getTag();
-        p.addView(ui.pair(dbg, null));
+        LinearLayout perf = toggle("硬件性能显示", "", "仪表上叠加实时帧率/绘制耗时/CPU/内存/温度（与盲区调试窗同款式，位置在其下方）",
+                prefs.perfDebug,
+                new Setter() { @Override public void set(boolean v) { prefs.perfDebug = v; } });
+        p.addView(ui.pair(dbg, perf));
 
         p.addView(ui.sep());
 
@@ -1603,8 +1633,30 @@ public class MainActivity extends Activity {
                             }
                         }).start();
                     }
+                }),
+                ui.button("重启红绿灯 App", false, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        tvTlDiag.setText("正在重启红绿灯 App…");
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                final String r = TlSource.restartApp(MainActivity.this);
+                                runOnUiThread(new Runnable() {
+                                    @Override public void run() { tvTlDiag.setText(r); }
+                                });
+                            }
+                        }).start();
+                    }
                 })
         ));
+        // 每次上车自动重启：车机开机或屏幕点亮时执行一次，恢复红绿灯 SDK 日志
+        LinearLayout autoTl = toggle("每次上车重启红绿灯", "自动",
+                "车机开机/屏幕点亮时自动杀死并重新拉起红绿灯 App，解决用久了日志停写读不到数据的问题（30 分钟内不重复）",
+                prefs.tlAutoRestart,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.tlAutoRestart = v;
+                    prefs.save(MainActivity.this);
+                }});
+        p.addView(autoTl);
 
         p.addView(ui.sep());
 
@@ -1757,6 +1809,39 @@ public class MainActivity extends Activity {
     // ---------------- 开关/部件 ----------------
 
     private interface Setter { void set(boolean v); }
+
+    /** 申请定位权限（打开海拔开关时自动弹系统授权框；已授权则什么都不做） */
+    private static final int REQ_LOC = 2701;
+
+    private void ensureLocationPermission() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < 23) return;
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
+            requestPermissions(new String[]{
+                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOC);
+        } catch (Throwable t) {
+            toast("申请定位权限失败：" + t.getMessage());
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] results) {
+        super.onRequestPermissionsResult(req, perms, results);
+        if (req != REQ_LOC) return;
+        boolean ok = results.length > 0
+                && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (ok) {
+            // 服务里的 GPS 监听是在 onCreate 时注册的，授权后要重启一次才接得上
+            if (prefs.bridge && prefs.master) PushService.start(this);
+            toast("定位已授权，海拔开始采集");
+        } else {
+            toast("未授权定位，海拔将不显示");
+        }
+    }
 
     private LinearLayout toggle(String title, String tag, String desc, boolean val, final Setter setter) {
         return ui.toggleItem(title, tag, desc, val, new PillSwitch.OnChange() {

@@ -160,7 +160,15 @@ func (b *box) pollChargePage(c *busCtx, on bool) {
 		ci.cur = firstRealValue(cur, 2)
 	}
 	if okVol {
-		ci.volt = firstRealValue(vol, chgVoltMin)
+		ci.volt = pickVolt(vol)
+	}
+	b.mu.Lock()
+	b.s.chgRawVolt, b.s.chgRawCur, b.s.chgRawPow = vol, cur, pow
+	b.mu.Unlock()
+	// 电压和功率都拿不到 → 桩根本没供电（预约等待时就是这样），
+	// 电流数组里那个 6 也是状态码，三栏一起清掉，页面统一显示 --。
+	if ci.volt <= 0 && !(okPow && len(pow) > 0 && pow[0] > 0) {
+		ci.cur = 0
 	}
 	if okPow && len(pow) > 0 && pow[0] > 0 {
 		ci.power = pow[0]
@@ -202,6 +210,20 @@ func (b *box) pollChargePage(c *busCtx, on bool) {
 	ci.portRFault = intOr(c, "get_host_bcm_echargeport_right_fault")
 	ci.apptH = intOr(c, "get_host_tbox_appoint_chg_set_hour")
 	ci.apptM = intOr(c, "get_host_tbox_appoint_chg_set_min")
+	// 本车仪表总线这两项恒为无效（属性存在但读不出值），改用
+	// 车机 CarProperty TBOX_APPOINT_CHG_SET 经 ext 推来的时/分。
+	// 预约状态以车机开关位为准：TBOX_APPOINT_CHG_SET[0]!=0 → 预约中。
+	// 注意这里必须无条件给 ci.apptOn 赋值——apptValid() 现在要求它，
+	// 漏了赋值就永远是 false，页面永远显示"准备中"（2026-12-09 踩过）。
+	b.mu.Lock()
+	eh, em, eon := b.s.extApptH, b.s.extApptM, b.s.extApptOn
+	b.mu.Unlock()
+	ci.apptOn = eon
+	if eon && eh >= 0 && em >= 0 {
+		ci.apptH, ci.apptM = eh, em
+	} else if !eon {
+		ci.apptH, ci.apptM = -1, -1 // 关掉预约时清残留时间
+	}
 	ci.voltLevel = intOr(c, "get_host_echarge_voltage_level")
 	ci.batPrepMin = int(adOr(c, "get_host_ebat_prepare_time"))
 	if ci.batPrepMin <= 0 {
@@ -261,9 +283,16 @@ func (b *box) pollChargePage(c *busCtx, on bool) {
 		ci.st = deriveState(ci, prev.st)
 		// 完成态尚未拔枪时也要继续整屏接管：否则视频播放器退出、常规数据
 		// 直接叠在原厂完成页上，既没有动画也没屏蔽数据。
+		// 预约态（插枪 + 设置了预约时间）同样要接管：用户 2026-12-09 反馈
+		// 「预约界面没有充电动画」——原来的条件只认 on / 完成，预约期间 pageOn=false，
+		// 于是不接管、播放器不启动，屏幕停在原厂的静态预约页上。
 		// 拔枪（gun 归 0）或完全空闲即退出接管。
 		pluggedNow := ci.gun >= int(gunPlugged) || ci.portL != 0 || ci.portR != 0
-		ci.pageOn = ci.on || (ci.st == chgDone && pluggedNow)
+		// 只要插着枪就接管充电页。
+		// 原来只认 on / 预约 / 完成：本车预约时 mcu=6、gun=1、cur=6A，
+		// chargeRaw 只认 mcu∈{1,2} 或 gun==2，于是判成"未充电"→不接管→没有动画。
+		// 用 plugged 兜住能覆盖所有未标定的 MCU 枚举（预约/待机/握手/涓流等）。
+		ci.pageOn = ci.on || pluggedNow
 		ci.warns = deriveChargeWarns(ci, ci.st, tm)
 		// 完全空闲（未插枪/未充电/状态机空闲）时连峰值和桩类型一起清，
 		// 让下次插枪从干净状态开始；插枪等桩的情况上面已清瞬时占位读数，

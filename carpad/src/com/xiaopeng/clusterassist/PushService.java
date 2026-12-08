@@ -5,8 +5,13 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Handler;
@@ -41,6 +46,17 @@ public class PushService extends Service {
     private Deploy deploy;
     private Runnable tick;
     private long lastPush;
+    /** 海拔（m）：GPS 高程 + α=0.25 低通，NaN=无效。经 ext.altM 走长连接推仪表。 */
+    static volatile double altM = Double.NaN;
+    /** 参与定位的卫星数（GPS extras 里的 satellites，-1=未知） */
+    static volatile int satN = -1;
+    private static volatile long altAt = 0;
+    private LocationManager lm;
+    private LocationListener locListener;
+    /** 上车自动重启红绿灯：屏幕点亮广播接收器 + 冷却，避免频繁唤醒时反复杀进程 */
+    private BroadcastReceiver screenOnReceiver;
+    private static final long TL_RESTART_COOLDOWN_MS = 30 * 60 * 1000L;
+    private long lastTlRestartAt = 0;
     /** 上一次读到的好电压（探测偶尔失败时沿用，避免画面上的电瓶数字闪没） */
     private static volatile Float lastGoodVolt;
     private static volatile long lastVoltAt;
@@ -251,6 +267,11 @@ public class PushService extends Service {
         handler.post(navTick);
         handler.post(tlTick);
         maybeGrantNotif();
+        // 每次上车自动重启红绿灯 App：车机开机（服务启动）执行一次；
+        // 之后屏幕点亮（休眠唤醒 = 上车）再执行，带 30 分钟冷却防抖。
+        autoRestartTlIfEnabled();
+        registerScreenOnReceiver();
+        startAltUpdates();
         // 启动 15 秒后做一次仪表端版本自检：APK 覆盖升级只会换车机端代码，
         // 仪表端 /data/p7assist/p7assist 还是老二进制，两边功能会不一致
         // （比如新加的盲区兜底、DBus 双源修复都不会生效）。这里自动补一次。
@@ -259,6 +280,96 @@ public class PushService extends Service {
                 checkClusterVersion();
             }
         }, 15000);
+    }
+
+    /**
+     * 海拔：LocationManager 取 GPS 高程（Location.getAltitude）。
+     *
+     * 为什么不用 CarProperty：本车无 IMU_UBXPVT1(0x21613603，实测 err=14)，
+     * SCU_LOCAT_DATA / IMU_SCULOCAT_CARSPEED 也不带可直接用的海拔；而 GPS 定位正常
+     * （dumpsys location 实测 alt=-2.0 / 19 星）。所以直接读定位。
+     *
+     * 需要 ACCESS_FINE_LOCATION：首次用 adb pm grant 一次，之后沿用。
+     * 1Hz 采样 + α=0.25 低通（与参考实现一致，抖动 ±3~5m 不会让刻度带乱跳）。
+     */
+    private void startAltUpdates() {
+        try {
+            lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return;
+            locListener = new LocationListener() {
+                @Override public void onLocationChanged(Location loc) {
+                    applyAlt(loc);
+                }
+                @Override public void onStatusChanged(String p, int s, android.os.Bundle e) { }
+                @Override public void onProviderEnabled(String p) { }
+                @Override public void onProviderDisabled(String p) { }
+            };
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, locListener, Looper.getMainLooper());
+            // 先取一次最后已知位置，避免刚启动时长时间没有数据
+            Location last = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            applyAlt(last);
+        } catch (Throwable t) {
+            Log.w("P7Alt", "定位不可用: " + t);
+        }
+    }
+
+    private static int altDiag = 0;
+
+    private static void applyAlt(Location loc) {
+        if (loc == null) return;
+        double a = loc.getAltitude();
+        boolean hasAlt = loc.hasAltitude();
+        // 前 5 个样本打全量信息：本车 GNSS 走 vendor HAL，hasAltitude 标志位
+        // 实测不可靠（dumpsys 有 alt 但标志位可能没置），必须看清再判。
+        if (altDiag < 5) {
+            altDiag++;
+            Log.i("P7Alt", String.format(java.util.Locale.ROOT,
+                    "sample hasAlt=%b alt=%.2f acc=%.1f extra=%s",
+                    hasAlt, a, loc.getAccuracy(),
+                    loc.getExtras() == null ? "null" : loc.getExtras().keySet().toString()));
+        }
+        // 卫星数：本车 GNSS extras 里是 "satellites"（int），顺带取出来给仪表显示
+        android.os.Bundle ex = loc.getExtras();
+        if (ex != null && ex.containsKey("satellites")) {
+            int n = ex.getInt("satellites", -1);
+            if (n >= 0) satN = n;
+        }
+        if (Double.isNaN(a) || a < -500 || a > 9000) return;
+        // 没有海拔标志且值为 0 → 是"未设置"的默认值，不是真的 0m，丢弃
+        if (!hasAlt && a == 0.0) return;
+        double prev = altM;
+        altM = Double.isNaN(prev) ? a : prev + (a - prev) * 0.25;
+        altAt = System.currentTimeMillis();
+    }
+
+    /** 屏幕点亮 = 上车：注册动态广播（车机休眠唤醒不会重发 BOOT_COMPLETED） */
+    private void registerScreenOnReceiver() {
+        try {
+            screenOnReceiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent i) {
+                    autoRestartTlIfEnabled();
+                }
+            };
+            IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+            registerReceiver(screenOnReceiver, f);
+        } catch (Throwable t) {
+            Log.w("P7TL", "注册屏幕点亮广播失败: " + t);
+        }
+    }
+
+    /** 满足开关 + 冷却条件时，后台重启红绿灯 App 恢复它的 SDK 日志 */
+    private void autoRestartTlIfEnabled() {
+        final Prefs p = Prefs.load(this);
+        if (!p.tlAutoRestart || !p.tl) return;
+        long now = System.currentTimeMillis();
+        if (now - lastTlRestartAt < TL_RESTART_COOLDOWN_MS) return;
+        lastTlRestartAt = now;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String r = TlSource.restartApp(PushService.this);
+                Log.i("P7TL", "上车自动重启: " + r.split("\n")[0]);
+            }
+        }).start();
     }
 
     /**
@@ -568,6 +679,20 @@ public class PushService extends Service {
                     js.append(",\"bsd\":[").append(fbsdL).append(',').append(fbsdR).append(']');
                 }
                 js.append(",\"night\":").append(night);
+                // 预约充电（车机 CarProperty 解析结果）：仪表用它判"定时充电"并显示开始时间
+                if (CarProbe.apptSet && CarProbe.apptH >= 0 && CarProbe.apptM >= 0) {
+                    // on = TBOX_APPOINT_CHG_SET[0] != 0；raw 原样带出，方便标定各位含义
+                    js.append(",\"appt\":{\"on\":").append(CarProbe.apptOn)
+                      .append(",\"h\":").append(CarProbe.apptH)
+                      .append(",\"m\":").append(CarProbe.apptM)
+                      .append(",\"raw\":").append(CarProbe.apptRaw == null ? "null" : CarProbe.apptRaw.toString())
+                      .append("}");
+                }
+                if (!Double.isNaN(altM) && System.currentTimeMillis() - altAt < 30000) {
+                    js.append(",\"altM\":").append(
+                            String.format(java.util.Locale.ROOT, "%.1f", altM));
+                    if (satN >= 0) js.append(",\"satN\":").append(satN);
+                }
                 if (wantLyric && LyricSource.fresh()) {
                     js.append(",\"lyric\":{\"cur\":\"").append(esc(LyricSource.cur))
                       .append("\",\"next\":\"").append(esc(LyricSource.next))
@@ -681,6 +806,14 @@ public class PushService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (lm != null && locListener != null) {
+            try { lm.removeUpdates(locListener); } catch (Throwable ignored) { }
+            locListener = null;
+        }
+        if (screenOnReceiver != null) {
+            try { unregisterReceiver(screenOnReceiver); } catch (Throwable ignored) { }
+            screenOnReceiver = null;
+        }
         IcLink.stop();
         if (handler != null && tick != null) handler.removeCallbacks(tick);
         if (handler != null) handler.removeCallbacks(tlTick);

@@ -367,6 +367,53 @@ public final class TlSource {
         return sb.toString();
     }
 
+    /**
+     * 重启「红绿灯领航」App：先 force-stop 杀掉进程，再拉起。
+     *
+     * 为什么要重启：这台车上红绿灯 App 长时间运行后 SDK 会停止往日志写数据，
+     * 仪表就读不到路口相位；杀进程再拉起能让它重新初始化 SDK 并恢复日志。
+     *
+     * 拉起用实车验证过的显式 Activity（入口类名见 cmd）；force-stop 不需要 root，adb shell 即可。
+     *
+     * @return 人话结果，直接显示在自检页
+     */
+    public static String restartApp(Context ctx) {
+        // 实车验证（2026-12-08）：force-stop 后 monkey 拉起不稳定，
+        // 显式 Activity 一次成功：am start -n com.xiaopeng.light/com.xlsyn.nav.feature.main.StartActivity。
+        // 重启前日志目录不存在，重启后立即生成新 log，问题复现+修复闭环。
+        String cmd = "am force-stop com.xiaopeng.light;"
+                + " sleep 1;"
+                + " am start -n com.xiaopeng.light/com.xlsyn.nav.feature.main.StartActivity 2>&1 | tail -2;"
+                + " sleep 2;"
+                + " echo PROC=$(pidof com.xiaopeng.light || echo none);"
+                + " d=/sdcard/Android/data/com.xiaopeng.light/cache/log;"
+                + " f=$(ls -t $d/*.log 2>/dev/null | head -n 1);"
+                + " echo LOG=${f:-none}";
+        String out;
+        try {
+            out = LocalAdb.shell(ctx, cmd, 12000);
+        } catch (Throwable t) {
+            return "❌ 重启失败：本地 adb 不可用（" + t.getMessage() + "）。\n"
+                    + "去「连接仪表」页点「连接并查询授权」，车机屏点「允许」后再试。";
+        }
+        if (out == null || out.trim().isEmpty()) {
+            return "❌ 重启失败：命令无返回。检查本地 adb 授权。";
+        }
+        String proc = field(out, "PROC");
+        String log = field(out, "LOG");
+        StringBuilder sb = new StringBuilder();
+        if (proc != null && !"none".equals(proc) && !proc.trim().isEmpty()) {
+            sb.append("✅ 已重启红绿灯 App，进程 PID=").append(proc.trim()).append("\n");
+        } else {
+            sb.append("⚠️ 已发出重启命令，但没查到进程。\n"
+                    + "可能拉起失败，或 App 启动后又退出了。\n");
+        }
+        sb.append("日志文件：").append(log == null ? "none" : log).append("\n");
+        sb.append("等几秒后点「校验红绿灯」确认日志是否恢复更新。\n\n———— 命令返回 ————\n")
+          .append(out.trim());
+        return sb.toString();
+    }
+
     public static String json() {
         long now = System.currentTimeMillis();
         StringBuilder b = new StringBuilder(256);

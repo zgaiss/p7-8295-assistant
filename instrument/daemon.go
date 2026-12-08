@@ -129,7 +129,19 @@ func collectFast(c *busCtx, b *box, stop <-chan struct{}) {
 	for {
 		g, gok := c.getI("get_host_vcu_current_gearlev")
 		sp, sok := c.getF("get_host_vcu_raw_car_speed")
+		// 整车瞬时功率（kW）：仪表本地直读。只用 getF 标量——
+		// 该属性另试 getAD 数组解包会让 godbus 连接堵死（实测 fatal），不要再加。
+		pw, pwok := c.getF("get_host_vcu_veh_pwr_disp")
 		b.mu.Lock()
+		b.s.pwrOK = pwok
+		if pwok && pw > -400 && pw < 400 {
+			b.s.pwr = pw
+			b.s.pwrSeenAt = time.Now()
+		} else if time.Since(b.s.pwrSeenAt) > 3*time.Second {
+			// 连续读不到就归零，不能把上一次的值一直挂在屏上——
+			// 那看起来就是"车没动却显示 8kW"的假数据。
+			b.s.pwr = 0
+		}
 		if gok {
 			b.s.gear, b.s.gearOK = g, true
 		}
@@ -208,6 +220,8 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 			}
 		}
 		kwh, kwhOK := c.getF("get_host_eavg_vehelcconsp")
+
+		// 功率已移到 collectFast（250ms）：踩松电门要跟手，2 秒慢通道会慢一拍。
 
 		bl, _ := c.getI("get_host_eind_lbsd")
 		br, _ := c.getI("get_host_eind_rbsd")
@@ -418,6 +432,7 @@ func daemonMain() {
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
 	go dumpBusProps(c, lg, false)
+	go perfLoop(stopc)
 
 	// 信号线程：只更新快照，渲染循环下一帧就会用上
 	go func() {
@@ -959,6 +974,8 @@ func daemonMain() {
 			lg.Printf("循环 %.1ffps 最长 %dms | draw %dms (清 %d 画 %d 上屏 %d [%d×%d])",
 				fps, loopMax.Milliseconds(), segDraw.Milliseconds(),
 				segClear.Milliseconds(), segPaint.Milliseconds(), segBlit.Milliseconds(), blitW, blitH)
+			perfSetFrame(fps, loopMax.Milliseconds(), segDraw.Milliseconds(),
+				segPaint.Milliseconds(), segBlit.Milliseconds())
 			loopN = 0
 			loopMax = 0
 		}
@@ -1027,9 +1044,20 @@ func isELF(path string) bool {
 // rename，是 eMMC 上最大的一笔定时写入；而它唯一的读者就是车机 App。
 // 长连接在线的那些时间点，文件根本没人读，没必要写。断开后下一拍（≤2 秒）
 // 就会恢复写盘，FTP 兜底（旧 APK、诊断脚本）看到的仍是新鲜文件。
+// lastStatusFile status.json 上次落盘时刻（长连接在线时的低频兜底）
+var lastStatusFile time.Time
+
 func writeStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw string) {
 	doc := buildStatus(s, cfg, screenOn, charging, chgRaw)
 	if link != nil && link.publishStatus(doc) {
+		// 长连接在线时正常只推内存（省 eMMC），但每 10 秒留一份磁盘快照。
+		// 否则充电让出/视频模式下 FTP 读到的 status.json 会停在很久以前
+		// （2026-12-09 排查预约充电时就被这个坑住：文件停在 12 分钟前，
+		// 采集到的全是旧值，误以为 daemon 没在更新）。
+		if time.Since(lastStatusFile) > 10*time.Second {
+			lastStatusFile = time.Now()
+			_ = saveJSON(statusPath, doc)
+		}
 		return
 	}
 	_ = saveJSON(statusPath, doc)

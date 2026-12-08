@@ -41,6 +41,11 @@ func writeChargeOverlay(dir string, cfg Config, s snapshot, tAnim float64) error
 	// 左对齐 + 宽度收到 700：播放器的文字层只有左上 760×540 生效
 	paintChargeWarnsBox(cv, ch.warns, true, 700)
 	paintChargeBlock(cv, st, ch, cfg.Features.ChargeDebug, chargeVyOff)
+	// 硬件性能窗要"全局置顶"：充电时走的是本文字层（播放器画面 + 灰度叠层），
+	// 不进 paintFrame，所以这里单独补一次。
+	if cfg.Features.PerfDebug {
+		paintPerf(cv, cfg, s, true)
+	}
 
 	// RGBA → 灰度（只取播放器真正会用到的左上角区域）
 	g := image.NewGray(image.Rect(0, 0, overlayW, overlayH))

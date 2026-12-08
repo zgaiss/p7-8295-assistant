@@ -11,9 +11,10 @@ if [ -s $D/p7assist.new ]; then
 fi
 chmod 755 $D/p7assist $D/p7assistctl $D/p7boot.sh $D/p7watch.sh \
     $D/install-autostart.sh $D/uninstall-autostart.sh 2>/dev/null
-# 等 ECluster / carservice 起来（车辆上电后通常在跑，最多等 6 秒）
+# 等 ECluster / carservice 起来（车辆上电后通常已在跑，最多等 2 秒）。
+# 30510 单次命令过长会堵死通道（2026-12-08 教训），这里必须保持短。
 i=0
-while [ $i -lt 12 ]; do
+while [ $i -lt 4 ]; do
     if pidof ECluster >/dev/null 2>&1; then
         break
     fi
@@ -25,5 +26,7 @@ setsid $D/p7assist daemon >>$D/log/console.log 2>&1 </dev/null &
 echo "$(date '+%F %T') started pid=$!" >> $D/log/boot.log
 # 看门狗兜底：主进程异常退出（含 SIGKILL）后清屏关层，防止画面残留
 [ -f $D/p7watch.sh ] && setsid sh $D/p7watch.sh >>$D/log/watch.log 2>&1 </dev/null &
-# 开机自启（幂等）：首次执行时写入 rc.local，之后每次开机自动拉起
-[ -f $D/install-autostart.sh ] && sh $D/install-autostart.sh
+# 开机自启：只在 rc.local 还没这行时才跑（稳态不 remount，减少命令耗时）
+if [ -f $D/install-autostart.sh ] && ! grep -q 'p7assist/p7boot.sh' /etc/rc.d/rc.local 2>/dev/null; then
+    sh $D/install-autostart.sh >>$D/log/boot.log 2>&1
+fi
