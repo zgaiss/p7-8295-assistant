@@ -88,6 +88,22 @@ type FeatureCfg struct {
 	AltLeft *bool `json:"altLeft"`
 	// PerfDebug 硬件性能调试窗：帧率/绘制耗时/CPU/内存/温度，实时叠加在仪表上。
 	PerfDebug bool `json:"perfDebug"`
+
+	// DynRange 动态续航：右下角原厂 WLTP 续航上方，按
+	// 「剩余电量(kWh) ÷ 平均能耗(kWh/100km)」估算，随驾驶风格变化。
+	DynRange bool `json:"dynRange"`
+	// BattKwh 电池标称容量（kWh）。VCU_CHARGE_BATTCAP_FLOAT 在本车只有充电时非 0，
+	// 平时读不到，所以剩余电量 = SOC% × 这个标称值。
+	BattKwh float64 `json:"battKwh"`
+	// WltpFullKm 满电时原厂 WLTP 续航（km，用户按自己车填，如 411）。
+	// 车机不提供电池容量接口（VCU_CHARGE/DISCHARGE_BATTCAP 恒 0、标准
+	// INFO_EV_BATTERY_CAPACITY 未实现），只能由「满电续航 × 出厂 WLTP 能耗」反推容量。
+	WltpFullKm float64 `json:"wltpFullKm"`
+	// BattDegrade 电池损耗（0~0.3）：实际可用容量 = 标称容量 × (1-损耗)。
+	// 磷酸铁锂 3 年常见 5~12%，用户按自己的 SOH 拖滑条即可。
+	BattDegrade float64 `json:"battDegrade"`
+	// DynAutoCal 打开后以「实测容量」为准（忽略标称容量与损耗滑条）。
+	DynAutoCal bool `json:"dynAutoCal"`
 	Debug     bool `json:"debug"` // 调试信息
 }
 
@@ -561,6 +577,10 @@ type statusDoc struct {
 	Temp          []float64 `json:"temp"`    // ℃，无效为 -999
 	Volt          float64   `json:"volt"`
 	PwrRaw        float64   `json:"pwrRaw"`  // 瞬时功率原始读数（诊断用）
+	SOC           float64   `json:"soc"`
+	SOCOK         bool      `json:"socOk"`
+	DynCap        float64   `json:"dynCap"`
+	DynCapOK      bool      `json:"dynCapOk"`
 	PwrOK         bool      `json:"pwrOk"`   // 标量读取是否成功
 	PwrArr        []float64 `json:"pwrArr"`  // 数组解包结果（诊断用）
 	AltM          float64   `json:"altM"`    // 海拔 m（-99999=无效）
@@ -711,6 +731,9 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		doc.Volt = s.volt
 	}
 	doc.PwrRaw = s.pwr
+	doc.SOC, doc.SOCOK = s.soc, s.socOK
+	doc.DynCap, doc.DynCapOK = s.dynCap, s.dynCapOK
+	doc.DynCap, doc.DynCapOK = s.dynCap, s.dynCapOK
 	doc.ChgRawVolt, doc.ChgRawCur, doc.ChgRawPow = s.chgRawVolt, s.chgRawCur, s.chgRawPow
 	doc.ChgApptH, doc.ChgApptM, doc.ChgPageOn = s.chg.apptH, s.chg.apptM, s.chg.pageOn
 	doc.ChgApptRaw, doc.ChgApptOn = s.extApptRaw, s.extApptOn

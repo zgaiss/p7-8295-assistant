@@ -31,7 +31,9 @@ const (
 	pwrFSLo = 150.0
 
 	// 绝对屏幕坐标（左位）。右位按 1920 镜像。
-	pwrBrkX     = 85.0  // 括号左缘
+	// 整体贴近屏幕边缘（用户 2026-12-09：往屏幕边缘移一点）。
+	// 原值 85/85/51 各左移 12，右侧按 frameW 对称自动跟随。
+	pwrBrkX     = 68.0  // 括号左缘
 	pwrAssetW   = 39.0  // 素材宽
 	pwrAssetH   = 397.0 // 素材高
 	pwrBrkY     = 168.0 // 素材顶（绝对 y）
@@ -39,8 +41,8 @@ const (
 	pwrTop      = 173.0 // 上端锚点
 	pwrZero     = 427.0 // 零位锚点
 	pwrBot      = 562.0 // 下端锚点
-	pwrLblX     = 85.0  // 刻度右对齐锚点
-	pwrNumCX    = 51.0  // 数字中心
+	pwrLblX     = 68.0  // 刻度右对齐锚点
+	pwrNumCX    = 34.0  // 数字中心
 	pwrTopTextY = 181.0
 	pwrBotTextY = 572.0
 	pwrNumY     = 433.0
@@ -95,6 +97,32 @@ func pwrLoadAssets() {
 		pwrBarD, pwrBarN = dec(pwrBarDBytes), dec(pwrBarNBytes)
 		pwrTrkD, pwrTrkN = dec(pwrTrkDBytes), dec(pwrTrkNBytes)
 	})
+}
+
+// pwrFlipX 把素材水平翻转（右侧镜像用）。
+//
+// 只镜像文字位置是不够的：括号与凹槽本身有朝向（开口指向屏幕内侧），
+// 原样贴到右边会变成开口朝外（2026-12-09 车主发现"右边朝向没反转"）。
+// 翻转结果按源图缓存，只在首次绘制时算一次；绘制只跑在渲染线程，不需要锁。
+var pwrFlipCache = map[image.Image]image.Image{}
+
+func pwrFlipX(src image.Image) image.Image {
+	if src == nil {
+		return nil
+	}
+	if v, ok := pwrFlipCache[src]; ok {
+		return v
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			dst.Set(w-1-x, y, src.At(b.Min.X+x, b.Min.Y+y))
+		}
+	}
+	pwrFlipCache[src] = dst
+	return dst
 }
 
 func pwrAssets(night bool) (brk, bar, trk image.Image) {
@@ -160,6 +188,8 @@ func paintPwrBar(cv *canvas, val float64, right, night bool) {
 	bx := pwrBrkX
 	if right {
 		bx = frameW - pwrBrkX - pwrAssetW
+		// 整条功率条左右翻转：括号开口始终朝向屏幕内侧
+		brk, bar, trk = pwrFlipX(brk), pwrFlipX(bar), pwrFlipX(trk)
 	}
 
 	// ① 槽：素材从第 77 行起

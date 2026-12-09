@@ -143,8 +143,10 @@ public class Ui {
 
     /** 区域标签：10sp 灰字，例如「中央车模 · 驻车/行驶」 */
     public TextView group(String s) {
-        TextView v = t(s, 10, textGrp);
-        v.setPadding(0, dp(16), 0, dp(3));
+        // 区块标题：10sp 太不起眼，调到 14sp 并加粗（用户 2026-12-10 要求）
+        TextView v = t(s, 14, textGrp);
+        v.setTypeface(bold);
+        v.setPadding(0, dp(18), 0, dp(4));
         return v;
     }
 

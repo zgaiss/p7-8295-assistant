@@ -43,6 +43,14 @@ public final class Core implements AutoCloseable {
         p.put("volt", 0x21601215); p.put("bsd_l", 0x21402624); p.put("bsd_r", 0x21402623);
         // 预约充电设置 / 预约倒计时（车机 CarProperty；仪表 DBus 那两个 appoint 属性读不到）
         p.put("appt_set", 0x21411023); p.put("appt_cd", 0x21411031);
+        // 动态续航三件套：电池容量 / 平均能耗 / 原厂 WLTP（对照用）
+        p.put("battcap", 0x2160126d); p.put("cons_avg", 0x2160121b); p.put("range_wltp_f", 0x2160127b);
+        // 放电电池容量（剩余可用电量 kWh）与电池 SOC；另把 MCU 电池整包也带出来看有没有容量
+        p.put("battcap_d", 0x2160126e); p.put("ebs_soc", 0x21401226); p.put("mcu_bat", 0x21701408);
+        // Android 标准 CarProperty（车厂可能没实现，但值得一试）
+        p.put("std_cap", 0x11400400);   // INFO_EV_BATTERY_CAPACITY (kWh)
+        p.put("std_lvl", 0x11400401);   // EV_BATTERY_LEVEL (%)
+        p.put("std_rate", 0x11400402);  // EV_BATTERY_INSTANTANEOUS_CHARGE_RATE
         // 注：海拔不走 CarProperty——本车无 IMU_UBXPVT1(0x21613603，实测 err=14)，
         // SCU_LOCAT_DATA / IMU_SCULOCAT_CARSPEED 也不带可直接用的海拔。
         // 海拔改由车机 App 侧 LocationManager 取 GPS altitude（见 PushService.altTick）。

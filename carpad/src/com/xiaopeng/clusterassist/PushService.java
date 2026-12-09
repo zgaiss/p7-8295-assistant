@@ -53,6 +53,10 @@ public class PushService extends Service {
     private static volatile long altAt = 0;
     private LocationManager lm;
     private LocationListener locListener;
+    /** 当前运行实例，供 App 侧授权后直接补注册（不用重启服务） */
+    private static volatile PushService inst;
+    /** 上一次"自愈重注册"的时刻，避免每秒都去 remove/request */
+    private static volatile long lastAltRetry = 0;
     /** 上车自动重启红绿灯：屏幕点亮广播接收器 + 冷却，避免频繁唤醒时反复杀进程 */
     private BroadcastReceiver screenOnReceiver;
     private static final long TL_RESTART_COOLDOWN_MS = 30 * 60 * 1000L;
@@ -246,6 +250,7 @@ public class PushService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        inst = this;
         running = true;
         handler = new Handler(Looper.getMainLooper());
         prefs = Prefs.load(this);
@@ -256,6 +261,17 @@ public class PushService extends Service {
         tick = new Runnable() {
             @Override public void run() {
                 doPush();
+                // 海拔自愈：altAt 只在真正拿到定位时更新。超过 60 秒没有新定位，
+                // 说明监听丢了（先启动后授权 / provider 被系统回收 / 权限被改），
+                // 重新注册一次；同时限频 60 秒，别每次 tick 都 remove/request。
+                long now = System.currentTimeMillis();
+                // 间隔取 15s：GPS 冷启动（尤其地库出来）常要 1~3 分钟才出星，
+                // 原来 60s 一档要等到第三轮才有数据，车主体感就是"不点 App 不出来"。
+                if (now - altAt > 15000 && now - lastAltRetry > 15000) {
+                    lastAltRetry = now;
+                    Log.i("P7Alt", "15s 无定位数据，重新注册 GPS 监听");
+                    startAltUpdates();
+                }
                 // 代理在线时用 1 秒节拍（快照只要 1~5ms）；代理不在就回到 10 秒，
                 // 避免每秒起一个 0.95 秒的一次性探针。
                 handler.postDelayed(this, CarProbe.fresh() ? INTERVAL_FAST_MS : INTERVAL_MS);
@@ -292,25 +308,53 @@ public class PushService extends Service {
      * 需要 ACCESS_FINE_LOCATION：首次用 adb pm grant 一次，之后沿用。
      * 1Hz 采样 + α=0.25 低通（与参考实现一致，抖动 ±3~5m 不会让刻度带乱跳）。
      */
+    /**
+     * 注册 GPS 监听。**幂等**，可以在任意时刻重复调用。
+     *
+     * 原来的实现只在 onCreate 跑一次，无权限时 requestLocationUpdates 抛
+     * SecurityException 被 catch 吞掉，之后即使授权也不会再注册——
+     * 表现就是"先启动数据桥、后给定位权限"的车上永远没有海拔，
+     * 必须手动重启数据桥（或点开 App）才有数据（2026-12-09 车主反馈）。
+     * 现在：无权限直接返回不抛异常；有权限时先 remove 再 request，重复调用安全。
+     */
     private void startAltUpdates() {
         try {
-            lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) return;
-            locListener = new LocationListener() {
-                @Override public void onLocationChanged(Location loc) {
-                    applyAlt(loc);
-                }
-                @Override public void onStatusChanged(String p, int s, android.os.Bundle e) { }
-                @Override public void onProviderEnabled(String p) { }
-                @Override public void onProviderDisabled(String p) { }
-            };
+            if (android.os.Build.VERSION.SDK_INT >= 23
+                    && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                Log.i("P7Alt", "尚无定位权限，等授权后自动补注册");
+                return;
+            }
+            if (locListener == null) {
+                locListener = new LocationListener() {
+                    @Override public void onLocationChanged(Location loc) {
+                        applyAlt(loc);
+                    }
+                    @Override public void onStatusChanged(String p, int s, android.os.Bundle e) { }
+                    @Override public void onProviderEnabled(String p) { }
+                    @Override public void onProviderDisabled(String p) { }
+                };
+            }
+            // remove 之后 request：重复调用不会叠加监听，也不会因为已注册而静默失效
+            lm.removeUpdates(locListener);
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000, 0, locListener, Looper.getMainLooper());
-            // 先取一次最后已知位置，避免刚启动时长时间没有数据
+            // 先取一次最后已知位置，避免刚注册时长时间没有数据
             Location last = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
             applyAlt(last);
         } catch (Throwable t) {
             Log.w("P7Alt", "定位不可用: " + t);
         }
+    }
+
+    /**
+     * 供 App 侧在拿到定位权限后调用：立即补注册 GPS，不需要重启数据桥。
+     * 服务没在跑时什么都不做（下次 onCreate 自己会注册）。
+     */
+    public static void refreshAlt() {
+        PushService s = inst;
+        if (s != null) s.startAltUpdates();
     }
 
     private static int altDiag = 0;
@@ -806,6 +850,7 @@ public class PushService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        if (inst == this) inst = null;
         if (lm != null && locListener != null) {
             try { lm.removeUpdates(locListener); } catch (Throwable ignored) { }
             locListener = null;

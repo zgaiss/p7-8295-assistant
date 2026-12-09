@@ -19,6 +19,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.util.Log;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.EditText;
@@ -533,21 +534,27 @@ public class MainActivity extends Activity {
         p.addView(ui.buttonRow(btnStart, btnStop));
         p.addView(ui.hint("开始 = 仪表显示并叠加前景层；停止 = 清屏 + 关层，程序仍在，可秒开"));
 
-        p.addView(ui.group("仪表端布局（另一块屏，1920 × 720）"));
-        InstrumentMap map = new InstrumentMap(this);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ui.dp(480), ui.dp(180));
-        mlp.topMargin = ui.dp(4);
-        mlp.gravity = Gravity.CENTER_HORIZONTAL;
-        p.addView(map, mlp);
-        p.addView(ui.hint("虚线框对应下面几组开关；车机屏只负责设置，画面在仪表上"));
 
         // 左下角区域：电压 / 车内温度 二选一
         p.addView(ui.group("左下角区域（行车模式右侧）"));
-        LinearLayout r4 = toggle("蓄电池电压", "二选一", "显示小电瓶电压", prefs.volt,
-                new Setter() { @Override public void set(boolean v) { prefs.volt = v; } });
+        // 真互斥：打开一个自动关掉另一个，两个永远不可能同时开。
+        LinearLayout r4 = toggle("蓄电池电压", "二选一", "显示小电瓶电压（与车内温度互斥，打开此项会自动关闭另一项）", prefs.volt,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.volt = v;
+                    if (v && prefs.cabin) {
+                        prefs.cabin = false;
+                        silentSet(swCabin, false);
+                    }
+                } });
         swVolt = (PillSwitch) r4.getTag();
-        LinearLayout r5 = toggle("车内温度", "二选一", "显示车内温度", prefs.cabin,
-                new Setter() { @Override public void set(boolean v) { prefs.cabin = v; } });
+        LinearLayout r5 = toggle("车内温度", "二选一", "显示车内温度（与蓄电池电压互斥，打开此项会自动关闭另一项）", prefs.cabin,
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.cabin = v;
+                    if (v && prefs.volt) {
+                        prefs.volt = false;
+                        silentSet(swVolt, false);
+                    }
+                } });
         swCabin = (PillSwitch) r5.getTag();
         p.addView(ui.pair(r4, r5));
 
@@ -565,8 +572,98 @@ public class MainActivity extends Activity {
                     if (prefs.alt) prefs.altLeft = v;
                 }}));
 
+        // 动态续航：右下角原厂 WLTP 续航正上方
+        p.addView(ui.group("动态续航"));
+        p.addView(toggle("动态续航", "测试版",
+                "按「当前电量 × 电池容量 ÷ 平均能耗」估算，显示在原厂 WLTP 续航正上方，"
+                        + "字号与灰底都照原厂那行做，不会和导航卡重叠。",
+                prefs.dynRange,
+                new Setter() { @Override public void set(boolean v) { prefs.dynRange = v; } }));
+        p.addView(ui.hint("电池容量（推荐，最准）：480N+ / 480G / 480E 是 60.2 kWh；586 系列 70.8；"
+                + "706 与四驱 80.9。填 0 表示不指定，仪表会退到用下面的满电续航推算。\n"
+                + "车机不提供容量接口（两个 CAP 属性恒为 0、标准 INFO_EV_BATTERY_CAPACITY 未实现），"
+                + "所以只能手填；填了就按 当前电量% × 容量 ÷ 平均能耗 算动态续航。"));
+        LinearLayout capRow = new LinearLayout(this);
+        capRow.setOrientation(LinearLayout.HORIZONTAL);
+        capRow.setGravity(Gravity.CENTER_VERTICAL);
+        etBattKwh = ui.input(prefs.battKwh > 0 ? String.valueOf(prefs.battKwh) : "",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 110);
+        etBattKwh.setHint("电池容量");
+        capRow.addView(etBattKwh, new LinearLayout.LayoutParams(0, ui.dp(44), 1f));
+        TextView kwhUnit = ui.t(" kWh", 20, ui.textGrp);
+        kwhUnit.setPadding(0, 0, ui.dp(8), 0);
+        capRow.addView(kwhUnit);
+        etWltpFull = ui.input(String.valueOf(prefs.wltpFullKm),
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, 110);
+        capRow.addView(etWltpFull, new LinearLayout.LayoutParams(0, ui.dp(44), 1f));
+        TextView kmUnit = ui.t(" km", 20, ui.textGrp);
+        kmUnit.setPadding(0, 0, ui.dp(8), 0);
+        capRow.addView(kmUnit);
+        capRow.addView(ui.button("保存", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { saveDynRangeCfg(); }
+        }));
+        p.addView(capRow);
+        p.addView(ui.hint("右边 km 是备用的「满电 WLTP 续航」：没填容量时用它 × 16.9 反推容量。"
+                + "填了容量就以容量为准。"));
+
+        // 电池损耗滑条：实际可用 = 标称容量 × (1 - 损耗)
+        p.addView(ui.group("电池损耗（SOH）"));
+        p.addView(ui.hint("按电池健康度往下拖：磷酸铁锂 2~3 年常见 5%~12%，三元锂略低。\n"
+                + "仪表跑够一段路（SOC 下降 ≥5%、里程 ≥15km）后会启用「实测容量」自动校准，"
+                + "比手填更准，届时以实测为准。"));
+        tvBattDegrade = ui.hint("");
+        p.addView(tvBattDegrade);
+        sbBattDegrade = new SeekBar(this);
+        sbBattDegrade.setMax(30);
+        sbBattDegrade.setProgress(Math.round(prefs.battDegrade * 100));
+        sbBattDegrade.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int prog, boolean fromUser) {
+                prefs.battDegrade = prog / 100f;
+                updateBattDegradeLabel();
+                if (fromUser) { prefs.save(MainActivity.this); schedulePush(260, false); }
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { }
+            @Override public void onStopTrackingTouch(SeekBar sb) {
+                prefs.save(MainActivity.this);
+                schedulePush(120, false);
+                toast("电池损耗已设为 " + Math.round(prefs.battDegrade * 100) + "%");
+            }
+        });
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = ui.dp(4);
+        p.addView(sbBattDegrade, dlp);
+        updateBattDegradeLabel();
+
+        p.addView(toggle("以实测容量为准", "推荐",
+                "打开：忽略上面的容量与损耗，直接用实车校准出的容量（仪表跑够一段路才有效，"
+                        + "SOC 降 ≥5% 且里程 ≥15km，之后持续滚动采样）。",
+                prefs.dynAutoCal,
+                new Setter() { @Override public void set(boolean v) { prefs.dynAutoCal = v; } }));
+        tvDynCap = ui.hint("实测容量：等待校准…");
+        p.addView(tvDynCap);
+
         // 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘
         p.addView(ui.group("海拔高度仪"));
+        // 后台定位：Android 10+ 没给"始终允许"时，App 一退到后台就收不到 GPS，
+        // 表现就是仪表上海拔时有时无（2026-12-10 实测 appops=foreground）。
+        p.addView(ui.hint("⚠ 若海拔时有时无：系统把定位限制成「仅使用期间允许」了"
+                + "（appops=foreground），App 一退到后台就没有 GPS。\n"
+                + "车机没有可跳转的权限设置页，这里用本地 adb 通道直接改 appops（等同「始终允许」）。"
+                + "点一次即可，部署时也会自动执行。"));
+        p.addView(ui.buttonRow(ui.button("adb 自授权定位（始终允许）", true, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                toast("正在自授权…");
+                new Thread(new Runnable() {
+                    @Override public void run() {
+                        final String r = grantLocationByAdb();
+                        main.post(new Runnable() {
+                            @Override public void run() { toast(r); }
+                        });
+                    }
+                }).start();
+            }
+        })));
         p.addView(toggle("海拔高度", "需定位授权", "仪表屏幕边缘显示海拔刻度带与读数（GPS 高程，1m≈8.8px）",
                 prefs.alt,
                 new Setter() { @Override public void set(boolean v) {
@@ -603,8 +700,8 @@ public class MainActivity extends Activity {
         p.addView(ui.pair(r3, r6));
 
         // 底部中央区域：4 个数据槽位，最多勾选 4 项
-        p.addView(ui.group("底部数据行（最多选 4 项）"));
-        p.addView(ui.hint("勾选要显示的项，最多 4 项；按下面顺序从左到右排列。"
+        p.addView(ui.group("底部数据行（最多选 " + BOTTOM_MAX + " 项）"));
+        p.addView(ui.hint("勾选要显示的项，最多 " + BOTTOM_MAX + " 项；按下面顺序从左到右排列。"
                 + "总里程/电量/续航/车外温度来自车机常驻代理，其余来自仪表行程；无数据时显示 --。"));
         LinearLayout pending = null;
         for (int i = 0; i < BOTTOM_IDS.length; i++) {
@@ -612,12 +709,10 @@ public class MainActivity extends Activity {
             final PillSwitch[] sw = new PillSwitch[1];
             LinearLayout row = toggle(BOTTOM_NAMES[i], "", "", bottomSelected(bid),
                     new Setter() { @Override public void set(boolean v) {
-                        if (v && bottomSelectedCount() >= 4) {
-                            toast("底部最多同时选 4 项");
+                        if (!setBottomSelected(bid, v)) {
+                            toast("底部最多同时选 " + BOTTOM_MAX + " 项，请先取消一项");
                             if (sw[0] != null) sw[0].setCheckedSilently(false);
-                            return;
                         }
-                        setBottomSelected(bid, v);
                     } });
             sw[0] = (PillSwitch) row.getTag();
             if (i % 2 == 0) {
@@ -1835,8 +1930,11 @@ public class MainActivity extends Activity {
         boolean ok = results.length > 0
                 && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
         if (ok) {
-            // 服务里的 GPS 监听是在 onCreate 时注册的，授权后要重启一次才接得上
+            // 服务里的 GPS 监听在 onCreate 时注册；如果服务先起来、权限后给，
+            // 那次注册是失败的（无权限）。这里直接让它补注册一次，
+            // 不用重启数据桥（startService 对已运行的服务不会重跑 onCreate）。
             if (prefs.bridge && prefs.master) PushService.start(this);
+            PushService.refreshAlt();
             toast("定位已授权，海拔开始采集");
         } else {
             toast("未授权定位，海拔将不显示");
@@ -1865,15 +1963,92 @@ public class MainActivity extends Activity {
         syncing = old;
     }
 
+    /**
+     * 静默改另一个开关的显示状态，不触发它的回调。
+     *
+     * 互斥联动必须走这里：直接 setCheckedSilently 会绕开 syncing 保护，
+     * 双方回调互相触发就会递归。所有"联动关掉别人"的场景统一用这个。
+     */
+    /**
+     * 用本地 adb（127.0.0.1:5050，shell 身份）自授权定位。
+     *
+     * 车机没有能跳转的"应用权限"页，用户没法手动选"始终允许"；而 App 一旦退到
+     * 后台，appops=foreground 就会屏蔽 GPS（海拔时有时无、以前"必须点开 App"）。
+     * shell 身份可以改自己的 appops，所以直接在 App 里执行，用户无感。
+     */
+    private String grantLocationByAdb() {
+        String pkg = getPackageName();
+        try {
+            LocalAdb.shell(this, "appops set " + pkg + " COARSE_LOCATION allow", 8000);
+            LocalAdb.shell(this, "appops set " + pkg + " FINE_LOCATION allow", 8000);
+            // 后台定位在 Android 10+ 是独立权限，能授就授（部分 ROM 会拒绝，忽略即可）
+            try {
+                LocalAdb.shell(this, "pm grant " + pkg
+                        + " android.permission.ACCESS_BACKGROUND_LOCATION", 8000);
+            } catch (Throwable ignored) { }
+            String chk = LocalAdb.shell(this, "appops get " + pkg + " COARSE_LOCATION", 5000);
+            if (chk != null && chk.contains("allow")) {
+                return "定位已设为始终允许（后台也能用）";
+            }
+            return "已执行，但没生效：" + (chk == null ? "无返回" : chk.trim());
+        } catch (Throwable t) {
+            return "自授权失败：" + t.getMessage();
+        }
+    }
+
+    /** 刷新"损耗 x% → 实际可用 y kWh"提示 */
+    private void updateBattDegradeLabel() {
+        if (tvBattDegrade == null) return;
+        int pct = Math.round(prefs.battDegrade * 100);
+        StringBuilder b = new StringBuilder();
+        b.append("损耗 ").append(pct).append("%");
+        if (prefs.battKwh > 0) {
+            b.append(" → 实际可用 ").append(String.format(java.util.Locale.ROOT, "%.1f",
+                    prefs.battKwh * (1 - prefs.battDegrade))).append(" kWh");
+        }
+        tvBattDegrade.setText(b.toString());
+    }
+
+    /** 保存电池容量(kWh) 与 满电 WLTP 续航(km)，立即下发 config */
+    private void saveDynRangeCfg() {
+        float cap = 0f, full = prefs.wltpFullKm;
+        try {
+            String a = etBattKwh == null ? "" : etBattKwh.getText().toString().trim();
+            if (!a.isEmpty()) cap = Float.parseFloat(a.replace("kWh", "").trim());
+        } catch (Throwable ignored) { }
+        try {
+            String b = etWltpFull == null ? "" : etWltpFull.getText().toString().trim();
+            if (!b.isEmpty()) full = Float.parseFloat(b.replace("km", "").trim());
+        } catch (Throwable ignored) { }
+        if (cap < 0 || cap > 150) {
+            toast("电池容量应在 0~150 kWh（0=不指定）");
+            return;
+        }
+        if (full < 100 || full > 900) {
+            toast("满电续航应在 100~900 km");
+            return;
+        }
+        prefs.battKwh = cap;
+        prefs.wltpFullKm = full;
+        prefs.save(this);
+        schedulePush(500, false);
+        toast(cap > 0 ? ("已保存：容量 " + cap + " kWh") : ("已保存：按满电 " + full + " km 推算"));
+    }
+
+    private void silentSet(PillSwitch sw, boolean v) {
+        if (sw == null) return;
+        boolean old = syncing;
+        syncing = true;
+        sw.setCheckedSilently(v);
+        syncing = old;
+    }
+
     /** 反向联动：用户手动打开任一行程开关时，让底部歌词自动退出，保持二选一 */
     private void onTripSwitch(boolean on) {
         if (!on || !prefs.lyricBottom) return;
         prefs.lyricBottom = false;
         tripBackup = -1;
-        boolean old = syncing;
-        syncing = true;
-        if (swLyricBottom != null) swLyricBottom.setCheckedSilently(false);
-        syncing = old;
+        silentSet(swLyricBottom, false);
         toast("行程行已重新启用，歌词回到左上");
     }
 
@@ -1882,20 +2057,52 @@ public class MainActivity extends Activity {
         return false;
     }
 
+    /**
+     * 底部数据行的同时显示上限。
+     *
+     * 所有勾选/取消都必须走 setBottomSelected()，上限判断只在那里做一次，
+     * 以后往 BOTTOM_IDS/BOTTOM_NAMES 里加选项自动受这个数约束，
+     * 不会再出现"某个入口忘了判上限"的情况。
+     */
+    /** 动态续航：电池容量(kWh) 与 满电 WLTP 续航(km) 输入框 */
+    private EditText etBattKwh;
+    private EditText etWltpFull;
+    private SeekBar sbBattDegrade;
+    private TextView tvBattDegrade;
+    private TextView tvDynCap;
+
+    private static final int BOTTOM_MAX = 4;
+
     private int bottomSelectedCount() {
         int n = 0;
         for (String it : prefs.bottomItems) if (it != null && !it.isEmpty()) n++;
         return n;
     }
 
-    private void setBottomSelected(String id, boolean on) {
+    /**
+     * 勾选/取消底部数据项。**唯一写入口**，上限判断只在这里。
+     *
+     * @return false = 已满且本次是新增，调用方要把开关复位
+     */
+    private boolean setBottomSelected(String id, boolean on) {
         java.util.List<String> sel = new ArrayList<>();
         for (String it : prefs.bottomItems) if (it != null && !it.isEmpty()) sel.add(it);
-        if (on) { if (!sel.contains(id)) sel.add(id); } else sel.remove(id);
-        String[] out = {"", "", "", ""};
+        if (on) {
+            if (!sel.contains(id)) {
+                if (sel.size() >= BOTTOM_MAX) return false;
+                sel.add(id);
+            }
+        } else {
+            sel.remove(id);
+        }
+        String[] out = new String[BOTTOM_MAX];
+        java.util.Arrays.fill(out, "");
         int n = 0;
-        for (String cid : BOTTOM_IDS) if (sel.contains(cid) && n < 4) out[n++] = cid;
+        for (String cid : BOTTOM_IDS) {
+            if (sel.contains(cid) && n < BOTTOM_MAX) out[n++] = cid;
+        }
         prefs.bottomItems = out;
+        return true;
     }
 
     private PillSwitch addToggle(LinearLayout page, String title, String tag, String desc,
@@ -2029,6 +2236,14 @@ public class MainActivity extends Activity {
     /** 一键部署：上传全部文件（二进制 + 脚本 + 配置），守护进程不在线时提示最后一步 */
     private void deployAll() {
         readConn();
+        // 部署前先自授权定位：改 appops 只需要本地 adb，几秒内完成，
+        // 放在上传前做，避免上传完 adb 通道还占用时排队超时。
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String r = grantLocationByAdb();
+                Log.i("P7Loc", "部署前自授权: " + r);
+            }
+        }).start();
         toast("开始部署（上传全部文件）…");
         pool.execute(new Runnable() {
             @Override public void run() {
@@ -2367,6 +2582,17 @@ public class MainActivity extends Activity {
 
     private void fillStatus(JSONObject st) {
         if (st == null) return;
+        if (tvDynCap != null) {
+            double dc = st.optDouble("dynCap", -1);
+            boolean dcOk = st.optBoolean("dynCapOk", false);
+            if (dcOk && dc > 0) {
+                tvDynCap.setText(String.format(java.util.Locale.ROOT,
+                        "实测容量 %.1f kWh%s", dc,
+                        prefs.dynAutoCal ? "（正在使用）" : "（已关闭自动校准，未使用）"));
+            } else {
+                tvDynCap.setText("实测容量：未校准（需行驶：SOC 降 ≥5% 且里程 ≥15km）");
+            }
+        }
         boolean alive = deploy.daemonAlive(st);
         boolean showing = st.optBoolean("enabled", false) && alive;
         setChip(alive ? (showing ? "已连接 · 投放中" : "已连接 · 已停止") : "已连接 · 未运行",

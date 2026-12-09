@@ -29,6 +29,16 @@ public class Prefs {
     public boolean tlAutoRestart = false;
     /** 瞬时功率条：仪表本地 DBus 直读功率，画在左侧窄条（数字+单位+能量柱+括号槽） */
     public boolean pwrBar = false;
+    /** 动态续航：右下角按 剩余电量÷平均能耗 估算 */
+    public boolean dynRange = false;
+    /** 电池标称容量（kWh）：旧字段，保留兼容（新逻辑用 wltpFullKm 反推） */
+    public float battKwh = 0f; // 0 = 未填，仪表回退到满电续航推算
+    /** 满电时原厂 WLTP 续航（km）：用户按自己车填（如 411），用于反推电池容量 */
+    public float wltpFullKm = 480f;
+    /** 电池损耗 0~0.3：实际可用 = 标称 × (1-损耗) */
+    public float battDegrade = 0f;
+    /** 以实测容量为准（自动校准） */
+    public boolean dynAutoCal = true;
     /** 功率条放右侧（默认左侧） */
     public boolean pwrRight = false;
     /** 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘 */
@@ -122,6 +132,11 @@ public class Prefs {
         p.tlDemo = sp.getBoolean("tlDemo", false);
         p.tlAutoRestart = sp.getBoolean("tlAutoRestart", false);
         p.pwrBar = sp.getBoolean("pwrBar", false);
+        p.dynRange = sp.getBoolean("dynRange", false);
+        p.battKwh = sp.getFloat("battKwh", 0f);
+        p.wltpFullKm = sp.getFloat("wltpFullKm", 480f);
+        p.battDegrade = sp.getFloat("battDegrade", 0f);
+        p.dynAutoCal = sp.getBoolean("dynAutoCal", true);
         p.pwrRight = sp.getBoolean("pwrRight", false);
         p.alt = sp.getBoolean("alt", false);
         p.altLeft = sp.getBoolean("altLeft", false);
@@ -189,6 +204,11 @@ public class Prefs {
         e.putBoolean("tlDemo", tlDemo);
         e.putBoolean("tlAutoRestart", tlAutoRestart);
         e.putBoolean("pwrBar", pwrBar);
+        e.putBoolean("dynRange", dynRange);
+        e.putFloat("battKwh", battKwh);
+        e.putFloat("wltpFullKm", wltpFullKm);
+        e.putFloat("battDegrade", battDegrade);
+        e.putBoolean("dynAutoCal", dynAutoCal);
         e.putBoolean("pwrRight", pwrRight);
         e.putBoolean("alt", alt);
         e.putBoolean("altLeft", altLeft);
@@ -243,6 +263,13 @@ public class Prefs {
         p.pwrRight = pwrRight;
         p.alt = alt;
         p.altLeft = altLeft;
+        // 动态续航：copy() 是手工逐字段复制的，漏一个字段就会让推给仪表的
+        // config 永远是默认值（2026-12-09 踩过：开关打开了仪表毫无反应）
+        p.dynRange = dynRange;
+        p.battKwh = battKwh;
+        p.wltpFullKm = wltpFullKm;
+        p.battDegrade = battDegrade;
+        p.dynAutoCal = dynAutoCal;
         p.perfDebug = perfDebug;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
@@ -315,6 +342,11 @@ public class Prefs {
                 + "\"trip\":{\"dist\":" + tripDist + ",\"time\":" + tripTime
                 + ",\"speed\":" + tripSpeed + ",\"kwh\":" + tripKwh + "},"
                 + "\"pwrBar\":" + pwrBar + ","
+                + "\"dynRange\":" + dynRange + ","
+                + "\"battKwh\":" + battKwh + ","
+                + "\"wltpFullKm\":" + wltpFullKm + ","
+                + "\"battDegrade\":" + battDegrade + ","
+                + "\"dynAutoCal\":" + dynAutoCal + ","
                 + "\"pwrLeft\":" + (!pwrRight) + ","
                 + "\"alt\":" + alt + ","
                 + "\"altLeft\":" + altLeft + ","

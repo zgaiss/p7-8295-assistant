@@ -248,6 +248,10 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.Alt {
 		paintAltimeter(cv, s.altM, s.altOK, s.satN, cfg.Features.altLeft(), night)
 	}
+	// 动态续航：右下角原厂 WLTP 续航上方
+	if cfg.Features.DynRange {
+		paintDynRange(cv, s, cfg, night)
+	}
 	if cfg.Features.Debug {
 		paintDebug(cv, cfg, s, park, tAnim, night)
 	}
@@ -1146,9 +1150,20 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 			break
 		}
 	}
-	// 当前行优先：1 行=原三行窗口；2 行=顶掉下一行；3 行=上下两行都顶掉。
-	hideNext := curLines >= 2
-	hidePrev := curLines >= 3
+	// 当前行优先折行时的让位顺序（用户 2026-12-09 明确）：
+	//   **先占用上一行的位置**，还放不下再占用下一句那一行。
+	// 1 行 = 原三行窗口；2 行 = 上移一行（占 prev+cur，下一行预览保留）；
+	// 3 行 = 连下一行一起顶掉。
+	// 例外：本来就没有上一行（第一句歌词）时无处可借，退回向下占下一行，
+	// 否则第一行会被画到卡片顶外裁掉。
+	hasPrev := false
+	for _, row := range rows {
+		if row.role == 0 && strings.TrimSpace(row.text) != "" {
+			hasPrev = true
+		}
+	}
+	hidePrev := curLines >= 2 && hasPrev
+	hideNext := curLines >= 3 || (curLines >= 2 && !hasPrev)
 	minAt := 1.0
 	for _, row := range rows {
 		if row.live && strings.TrimSpace(row.text) != "" && row.yAt < minAt {
@@ -1185,10 +1200,10 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 				col = mixColor(p.dim, p.accent, at)
 			}
 		}
-		// 当前行折成 3 行时向上借用一行起始位，正好铺满 prev/cur/next 三个位置；
-		// 1~2 行时维持原锚点向下展开。
+		// 折行起始位：有上一行可借时整体上移一行（占 prev+cur，3 行再顺延到 next）；
+		// 没有上一行则维持原锚点向下展开。
 		yAt := row.yAt
-		if row.role == 1 && curLines >= 3 {
+		if row.role == 1 && curLines >= 2 && hasPrev {
 			yAt -= 1
 		}
 		y := baseY + yAt*pitch

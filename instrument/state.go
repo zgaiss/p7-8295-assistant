@@ -118,6 +118,13 @@ type snapshot struct {
 	odo, soc, rangeKm, outside        float64
 	odoOK, socOK, rangeOK, outsideOK  bool
 	avgOK                             bool
+	// 电池容量自校准：车机容量属性平时读 0，只能靠"行程能耗 ÷ SOC 下降"反推。
+	// dynCapOK=true 时 dynCap 就是实测可用容量（kWh，已含衰减）。
+	dynCap                            float64
+	dynCapOK                          bool
+	dynSocStart                       float64 // 本次行程起点 SOC，-1=未记录
+	dynKmLast                         float64 // 上一拍行程里程，用于识别重置
+	dynKmStart                        float64 // 校准窗口起点里程（滑动窗口用）
 
 	bsdL, bsdR bool
 

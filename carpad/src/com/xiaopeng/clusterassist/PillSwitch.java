@@ -47,7 +47,16 @@ public class PillSwitch extends View {
         if (listener != null) listener.onChanged(this, v);
     }
 
+    /**
+     * 静默设置状态，不触发 onChanged。
+     *
+     * 必须 cancel 正在跑的动画：用户点了一下（setChecked 已启动 140ms 滑动），
+     * 回调里判定"不能打开"再调本方法复位时，若不停动画，下一帧的
+     * onAnimationUpdate 会把 anim 又推到 1，开关视觉上自己滑回"开"——
+     * 表现就是"上限 4 个，界面上却有 5 个亮着"（2026-12-09 车主反馈）。
+     */
     public void setCheckedSilently(boolean v) {
+        if (animator != null) animator.cancel();
         checked = v;
         anim = v ? 1f : 0f;
         invalidate();
