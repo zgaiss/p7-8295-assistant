@@ -4,8 +4,8 @@ package main
 //
 // 逐项对齐 P7ClusterAssist renderd v0.3.139 `paint_altimeter`（alt-share_v1）：
 //
-//	带几何   X0=1801 X1=1909（不含）  Y0=136 Y1=642（不含）
-//	轴       ALT_AXIS=1908（右位；左位镜像成 1919-1908=11），不是带中心
+//	带几何   X0=1789 X1=1897（不含）  Y0=136 Y1=642（不含）
+//	轴       ALT_AXIS=1896（右位；左位镜像成 1919-1896=23），不是带中心
 //	锚点     TOP=136 BOT=641 CY=388
 //	灵敏度   PXPM=(641-136)/45=11.2222 px/m（可视窗口 ±22.5m）
 //	刻度     每 5m 一条线；10m 整数倍为 major（长 18px、双行），其余 10px 单行，向轴内侧延伸
@@ -29,11 +29,13 @@ import (
 )
 
 const (
-	altX0   = 1801.0
-	altX1   = 1909.0 // 不含
+	// 刻度带整体离屏幕右缘留一点空隙（用户 2026-12-09：往屏幕中心方向移一点，
+	// 原来轴在 1908 紧贴边缘，圆角屏会蹭到）。原值 1801/1909/1908 → 全部左移 12。
+	altX0   = 1789.0
+	altX1   = 1897.0 // 不含
 	altY0   = 136.0
 	altY1   = 642.0 // 不含
-	altAxis = 1908.0
+	altAxis = 1896.0
 	altTop  = 136.0
 	altBot  = 641.0
 	altCY   = 388.0
@@ -251,10 +253,12 @@ func paintAltimeter(cv *canvas, altM float64, ok bool, satN int, left bool, nigh
 		const iconW, iconH, gap, numPx = 32.0, 24.0, 8.0, 22.0
 		numW := measureWith(lbl, numPx, false)
 		total := iconW + gap + numW
-		// 整块偏带右侧（用户要求往右移），右缘留 8px 不出带
-		startX := 1870.0 - total/2
-		if startX+total > 1902 {
-			startX = 1902 - total
+		// 整块偏带右侧 15px（用户要求往右靠），右缘留 8px 不出带。
+		// 中心基于带坐标算，带整体移动时自动跟随，不再写死。
+		bandMid := (altX0 + altX1) / 2
+		startX := bandMid + 15 - total/2
+		if startX+total > altX1-7 {
+			startX = altX1 - 7 - total
 		}
 		satBase := altTop - 12
 		numMid := satBase - 0.38*numPx // 数字视觉中心 ≈ 基线 - 0.38×字号

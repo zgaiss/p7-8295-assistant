@@ -61,10 +61,11 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 	} else {
 		b.s.odoOK = false
 	}
+	// SOC 缺失时不要清 socOK：车机代理重启/瞬断时 ext 会短暂不带 soc，
+	// 一清就让动态续航"时不时消失"（2026-12-09 车主反馈）。
+	// 失效由本地 socdisp 采集兜底，值一直有。
 	if ext.SOC != nil && *ext.SOC >= 0 && *ext.SOC <= 100 {
 		b.s.soc, b.s.socOK = *ext.SOC, true
-	} else {
-		b.s.socOK = false
 	}
 	if ext.Range != nil && *ext.Range > 0 {
 		b.s.rangeKm, b.s.rangeOK = *ext.Range, true

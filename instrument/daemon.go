@@ -220,6 +220,9 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 			}
 		}
 		kwh, kwhOK := c.getF("get_host_eavg_vehelcconsp")
+		// SOC 本地也采一份：平时的 s.soc 只靠车机 ext 推，车机离线/长连接断
+		// 时动态续航会跟着失效；仪表总线自己有 socdisp，读起来只要一次 int。
+		socLoc, socLocOK := c.getI("get_host_vcu_bms_socdisp")
 
 		// 功率已移到 collectFast（250ms）：踩松电门要跟手，2 秒慢通道会慢一拍。
 
@@ -275,6 +278,71 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		}
 		if kwhOK && kwh >= 0 && kwh < 100 {
 			b.s.tripKwh, b.s.avgOK = kwh, true
+		}
+		// 总线 SOC 无条件刷新：它是本车唯一稳定来源，ext 只是补充
+		if socLocOK && socLoc >= 0 && socLoc <= 100 {
+			b.s.soc, b.s.socOK = float64(socLoc), true
+		}
+		// 电池容量自校准（真实可用容量，含衰减）。
+		//
+		// 车机 VCU_CHARGE_BATTCAP_FLOAT / VCU_DISCHARGE_BATTCAP_FLOAT 平时都读 0，
+		// 标称容量又会把衰减算丢（车主实测只剩 60 度左右，标称 80.9 会虚高 35%）。
+		// 这里用「行程能耗(kWh) ÷ SOC 下降比例」反推：
+		//   行程能耗 = 平均能耗(kWh/100km) × 行程里程 / 100
+		// 要求 SOC 至少掉 5% 且里程 ≥ 15km，避免 1% 分辨率带来的巨大误差；
+		// 结果做 0.75/0.25 低通，多次行程后收敛到真实值。
+		if b.s.socOK && b.s.tripOK && b.s.tripKwh > 0.5 && b.s.tripKm > 0.5 {
+			if b.s.tripKm + 0.5 < b.s.dynKmLast {
+				// 行程被重置（重新上电/手动清零）→ 重新记录起点
+				b.s.dynSocStart = b.s.soc
+				b.s.dynKmStart = b.s.tripKm
+			}
+			// 哨兵用 -1；<=0 一律视为未记录（SOC 不会为 0 还在跑）
+			if b.s.dynSocStart <= 0 {
+				b.s.dynSocStart = b.s.soc
+				b.s.dynKmStart = b.s.tripKm
+			}
+			// SOC 回升（充电、回温、BMS 校准跳变）→ 旧窗口的"下降量"失效，
+			// 必须重开窗口，否则 drop 一直是负数、校准从此停摆。
+			if b.s.soc > b.s.dynSocStart+1 {
+				b.s.dynSocStart = b.s.soc
+				b.s.dynKmStart = b.s.tripKm
+			}
+			b.s.dynKmLast = b.s.tripKm
+			drop := b.s.dynSocStart - b.s.soc
+			segKm := b.s.tripKm - b.s.dynKmStart // 只算本窗口跑的距离，不能用全行程
+			// 车几乎没动却掉了电（停车自放电、驻车空调、BMS 修正）：
+			// 这部分不是"跑出来的"，混进窗口会让容量算小。直接重开窗口。
+			if drop > 2 && segKm < 2 {
+				b.s.dynSocStart = b.s.soc
+				b.s.dynKmStart = b.s.tripKm
+				drop, segKm = 0, 0
+			}
+			// 车几乎没动却掉了电（停车自放电、驻车空调、BMS 修正）：
+			// 这部分不是"跑出来的"，混进窗口会让容量算小。直接重开窗口。
+			if drop > 2 && segKm < 2 {
+				b.s.dynSocStart = b.s.soc
+				b.s.dynKmStart = b.s.tripKm
+				drop, segKm = 0, 0
+			}
+			if drop >= 5 && segKm >= 15 {
+				kwh := b.s.tripKwh * segKm / 100.0
+				cap := kwh / (drop / 100.0)
+				if cap >= 30 && cap <= 130 {
+					if b.s.dynCapOK {
+						b.s.dynCap = b.s.dynCap*0.75 + cap*0.25
+					} else {
+						b.s.dynCap = cap
+						b.s.dynCapOK = true
+					}
+					// 滑动窗口：算完把起点滚到当前，继续积累下一段。
+					// 不滚的话一次行程只贡献一个样本，之后一直停在同一批数据上。
+					b.s.dynSocStart = b.s.soc
+					b.s.dynKmStart = b.s.tripKm
+					// 落盘，重启后继续用（写盘频率 = 出样本频率，很低）
+					saveDynCap(b.s.dynCap)
+				}
+			}
 		}
 		// 盲区默认走车机：ext.json 一到就在 watchExt(100ms) 里更新 snapshot，
 		// 这里不再覆盖，避免 2 秒慢通道把实时值拖回去（这才是之前延迟大的瓶颈）。
@@ -421,6 +489,15 @@ func daemonMain() {
 	if err := c.enableSignals(); err != nil {
 		lg.Printf("订阅属性信号失败（退回轮询）: %v", err)
 	}
+
+	// 自校准容量：读回上次收敛值，避免每次重启都从"未校准"重跑
+	b.mu.Lock()
+	b.s.dynSocStart = -1 // -1 = 未记录（0 是合法 SOC，不能当哨兵）
+	if v, ok := loadDynCap(); ok {
+		b.s.dynCap, b.s.dynCapOK = v, true
+		lg.Printf("自校准容量：载入上次实测 %.1f kWh", v)
+	}
+	b.mu.Unlock()
 
 	stopc := make(chan struct{})
 	defer close(stopc)
