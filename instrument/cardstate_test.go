@@ -404,10 +404,10 @@ func TestBottomItemsNormalize(t *testing.T) {
 func TestBottomValueFormat(t *testing.T) {
 	s := sampleSnapshot()
 	s.odo, s.odoOK = 12345.6, true
-	if l, v, u, ok := bottomValue(s, "odo"); !ok || l != "总里程" || v != "12346" || u != "km" {
+	if l, v, u, ok := bottomValue(s, "odo", Config{}); !ok || l != "总里程" || v != "12346" || u != "km" {
 		t.Fatalf("总里程格式错: %s %s %s %v", l, v, u, ok)
 	}
-	if _, _, _, ok := bottomValue(s, "soc"); ok {
+	if _, _, _, ok := bottomValue(s, "soc", Config{}); ok {
 		t.Fatal("无电量数据时不应 ok")
 	}
 }

@@ -104,6 +104,12 @@ type FeatureCfg struct {
 	BattDegrade float64 `json:"battDegrade"`
 	// DynAutoCal 打开后以「实测容量」为准（忽略标称容量与损耗滑条）。
 	DynAutoCal bool `json:"dynAutoCal"`
+	// DynPos24 24 小时制显示位置：时间栏变窄后原厂整块右移 70px，
+	// 我们的动态续航也要跟着右移才能与原厂 WLTP 严格左对齐。
+	DynPos24 bool `json:"dynPos24"`
+	// DynBottom 动态续航显示在底部数据行（占用 4 个槽位之一），
+	// 打开后原厂 WLTP 上方的动态续航不再画。
+	DynBottom bool `json:"dynBottom"`
 	Debug     bool `json:"debug"` // 调试信息
 }
 
@@ -273,10 +279,13 @@ func normalizeBottom(in []string) []string {
 	if len(in) == 0 {
 		return defaultBottom()
 	}
-	valid := make(map[string]bool, len(bottomChoices))
+	valid := make(map[string]bool, len(bottomChoices)+1)
 	for _, it := range bottomChoices {
 		valid[it.ID] = true
 	}
+	// 动态续航由独立开关写入 bottomItems，不出现在 App 的 8 个底部勾选项里，
+	// 但仪表白名单必须放行，否则 normalizeBottom 会把它清成空槽（2026-12-10）。
+	valid["dynRange"] = true
 	out := make([]string, 4)
 	for i := 0; i < 4 && i < len(in); i++ {
 		if valid[in[i]] {
