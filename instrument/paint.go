@@ -407,7 +407,7 @@ func paintBottom(cv *canvas, cfg Config, s snapshot, P palette, night bool, appl
 }
 
 // bottomValue 底部槽位的显示文案；ok=false 时值区画 "--"。
-func bottomValue(s snapshot, id string) (label, val, unit string, ok bool) {
+func bottomValue(s snapshot, id string, cfg Config) (label, val, unit string, ok bool) {
 	switch id {
 	case "odo":
 		return "总里程", fmt.Sprintf("%.0f", s.odo), "km", s.odoOK
@@ -425,6 +425,12 @@ func bottomValue(s snapshot, id string) (label, val, unit string, ok bool) {
 		return "续航", fmt.Sprintf("%.0f", s.rangeKm), "km", s.rangeOK
 	case "outside":
 		return "车外", fmt.Sprintf("%.0f", s.outside), "℃", s.outsideOK
+	case "dynRange":
+		// 动态续航：与原厂续航上方那块同源计算，样式沿用底部槽位
+		if km, ok := calcDynRange(s, cfg); ok {
+			return "动态", fmt.Sprintf("%.0f", km), "km", true
+		}
+		return "动态", "--", "km", false
 	}
 	return "", "", "", false
 }
@@ -443,7 +449,7 @@ func paintBottomSlots(cv *canvas, cfg Config, s snapshot, P palette, applyT func
 		if id == "" {
 			continue
 		}
-		label, val, unit, ok := bottomValue(s, id)
+		label, val, unit, ok := bottomValue(s, id, cfg)
 		if len(segs) > 0 {
 			segs = append(segs, seg{"·", false, 0.72})
 		}

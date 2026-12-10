@@ -564,13 +564,17 @@ public class MainActivity extends Activity {
                 prefs.pwrBar,
                 new Setter() { @Override public void set(boolean v) { prefs.pwrBar = v; } });
         p.addView(pwSw);
-        p.addView(toggle("功率条放右侧", "", "关闭=左侧（默认），打开=右侧；与海拔分居两侧，不会重叠",
+        LinearLayout pwrRightRow = toggle("功率条放右侧", "",
+                "关闭=左侧（默认），打开=右侧；与海拔强制分居两侧，不会重叠。",
                 prefs.pwrRight,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.pwrRight = v;
-                    // 两条竖带不能同侧：功率改到哪侧，海拔自动让到对面
-                    if (prefs.alt) prefs.altLeft = v;
-                }}));
+                    // 两条竖带不能同侧：功率去哪侧，海拔必去反面（含关闭=功率去左→海拔去右）
+                    prefs.altLeft = v; // 功率右(v=true) → 海拔左(true)；功率左 → 海拔右(false)
+                    if (swAltLeft != null) silentSet(swAltLeft, prefs.altLeft);
+                }});
+        swPwrRight = (PillSwitch) pwrRightRow.getTag();
+        p.addView(pwrRightRow);
 
         // 动态续航：右下角原厂 WLTP 续航正上方
         p.addView(ui.group("动态续航"));
@@ -640,6 +644,33 @@ public class MainActivity extends Activity {
                         + "SOC 降 ≥5% 且里程 ≥15km，之后持续滚动采样）。",
                 prefs.dynAutoCal,
                 new Setter() { @Override public void set(boolean v) { prefs.dynAutoCal = v; } }));
+        final LinearLayout[] dynPos24RowRef = new LinearLayout[1];
+        final PillSwitch[] swDynPos24 = new PillSwitch[1];
+        LinearLayout dynPos24Row = toggle("24 小时制位置", "",
+                "只影响原厂续航上方的显示：车机时间切成 24 小时制（如 13:12）后，"
+                        + "原厂 WLTP 那块右移 70px，打开此项让我们同步右移。\n"
+                        + "「动态续航放底部」打开时此项自动置灰（底部显示不需要小时制偏移）。",
+                prefs.dynPos24,
+                new Setter() { @Override public void set(boolean v) { prefs.dynPos24 = v; } });
+        dynPos24RowRef[0] = dynPos24Row;
+        swDynPos24[0] = (PillSwitch) dynPos24Row.getTag();
+        p.addView(dynPos24Row);
+        final PillSwitch[] swDynBottom = new PillSwitch[1];
+        LinearLayout dynBottomRow = toggle("动态续航放底部", "",
+                "把动态续航显示在底部数据行（与其他底部项同字体同布局，排在最右）。\n"
+                        + "与底部数据行共用「最多 4 项」上限：已满 4 项时无法打开，需先取消一项。"
+                        + "打开后原厂续航上方的显示自动关闭。",
+                prefs.dynBottom,
+                new Setter() { @Override public void set(boolean v) {
+                    if (!setBottomDynRange(v)) {
+                        toast("底部已有 " + BOTTOM_MAX + " 项，请先取消一项再打开");
+                        if (swDynBottom[0] != null) silentSet(swDynBottom[0], false);
+                    }
+                    updateDynPos24Ui(dynPos24RowRef[0], swDynPos24[0]);
+                }});
+        swDynBottom[0] = (PillSwitch) dynBottomRow.getTag();
+        p.addView(dynBottomRow);
+        updateDynPos24Ui(dynPos24RowRef[0], swDynPos24[0]);
         tvDynCap = ui.hint("实测容量：等待校准…");
         p.addView(tvDynCap);
 
@@ -668,12 +699,29 @@ public class MainActivity extends Activity {
                 prefs.alt,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.alt = v;
-                    if (v && prefs.pwrRight && prefs.pwrBar) prefs.altLeft = true;
                     if (v) ensureLocationPermission();
                 }}));
-        p.addView(toggle("海拔放左侧", "", "关闭=右侧（默认，与功率条分居两端）；打开=左侧",
+        LinearLayout altLeftRow = toggle("海拔放左侧", "",
+                "关闭=右侧（默认），打开=左侧；与功率条强制分居两侧，不会重叠。",
                 prefs.altLeft,
-                new Setter() { @Override public void set(boolean v) { prefs.altLeft = v; } }));
+                new Setter() { @Override public void set(boolean v) {
+                    prefs.altLeft = v;
+                    // 海拔去哪侧，功率必去反面：海拔左(v=true) → 功率右(true)
+                    prefs.pwrRight = v;
+                    if (swPwrRight != null) silentSet(swPwrRight, prefs.pwrRight);
+                }});
+        swAltLeft = (PillSwitch) altLeftRow.getTag();
+        p.addView(altLeftRow);
+        // 历史配置归一：两者必须不同侧（正确关系 altLeft == pwrRight）
+        if (prefs.altLeft != prefs.pwrRight) {
+            prefs.altLeft = prefs.pwrRight;
+            silentSet(swAltLeft, prefs.altLeft);
+        }
+        // 历史配置归一：两者必须不同侧（正确关系 altLeft == pwrRight）
+        if (prefs.altLeft != prefs.pwrRight) {
+            prefs.altLeft = prefs.pwrRight;
+            silentSet(swAltLeft, prefs.altLeft);
+        }
 
         // 中央 SR 车模区域：胎压/胎温（P 档 / D 档）、盲区提醒
         p.addView(ui.group("中央SR车模区域"));
@@ -2067,6 +2115,9 @@ public class MainActivity extends Activity {
     /** 动态续航：电池容量(kWh) 与 满电 WLTP 续航(km) 输入框 */
     private EditText etBattKwh;
     private EditText etWltpFull;
+    /** 左右互斥用：功率/海拔的"放右侧"开关引用 */
+    private PillSwitch swPwrRight;
+    private PillSwitch swAltLeft;
     private SeekBar sbBattDegrade;
     private TextView tvBattDegrade;
     private TextView tvDynCap;
@@ -2098,10 +2149,46 @@ public class MainActivity extends Activity {
         String[] out = new String[BOTTOM_MAX];
         java.util.Arrays.fill(out, "");
         int n = 0;
+        // 普通项按 BOTTOM_IDS 顺序；特殊项（动态续航 dynRange）放最右。
+        // 原来只按 BOTTOM_IDS 过滤，会把 dynRange 丢掉（2026-12-10）。
         for (String cid : BOTTOM_IDS) {
             if (sel.contains(cid) && n < BOTTOM_MAX) out[n++] = cid;
         }
+        for (String cid : sel) {
+            if (!java.util.Arrays.asList(BOTTOM_IDS).contains(cid) && n < BOTTOM_MAX) out[n++] = cid;
+        }
         prefs.bottomItems = out;
+        return true;
+    }
+
+    /** 底部显示开启时，"24 小时制位置"无效 → 整行置灰并禁用（保留占位，避免布局跳动） */
+    private void updateDynPos24Ui(LinearLayout row, PillSwitch sw) {
+        boolean off = prefs.dynBottom;
+        if (row != null) {
+            row.setEnabled(!off);
+            row.setAlpha(off ? 0.38f : 1f);
+        }
+        if (sw != null) sw.setEnabled(!off);
+    }
+
+    /**
+     * 动态续航放到底部数据行：与底部共用"最多 4 项"上限。
+     * 打开时若已满 4 项，直接拒绝（调用方负责复位开关并提示）。
+     * 打开后仪表不再在原厂 WLTP 上方重复显示。
+     */
+    private boolean setBottomDynRange(boolean on) {
+        if (on && bottomSelectedCount() >= BOTTOM_MAX) return false;
+        String[] out = new String[BOTTOM_MAX];
+        java.util.Arrays.fill(out, "");
+        int n = 0;
+        for (String it : prefs.bottomItems) {
+            if (it != null && !it.isEmpty() && !"dynRange".equals(it) && n < BOTTOM_MAX) {
+                out[n++] = it;
+            }
+        }
+        if (on && n < BOTTOM_MAX) out[n++] = "dynRange"; // 动态续航固定在最右
+        prefs.bottomItems = out;
+        prefs.dynBottom = on;
         return true;
     }
 

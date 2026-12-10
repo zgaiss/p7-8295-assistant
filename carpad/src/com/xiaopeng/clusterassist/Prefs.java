@@ -39,6 +39,10 @@ public class Prefs {
     public float battDegrade = 0f;
     /** 以实测容量为准（自动校准） */
     public boolean dynAutoCal = true;
+    /** 24 小时制显示位置：动态续航整体右移 70px 与原厂 WLTP 对齐 */
+    public boolean dynPos24 = false;
+    /** 动态续航显示在底部数据行（占用 4 槽之一），打开后关闭原厂续航上方显示 */
+    public boolean dynBottom = false;
     /** 功率条放右侧（默认左侧） */
     public boolean pwrRight = false;
     /** 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘 */
@@ -137,6 +141,8 @@ public class Prefs {
         p.wltpFullKm = sp.getFloat("wltpFullKm", 480f);
         p.battDegrade = sp.getFloat("battDegrade", 0f);
         p.dynAutoCal = sp.getBoolean("dynAutoCal", true);
+        p.dynPos24 = sp.getBoolean("dynPos24", false);
+        p.dynBottom = sp.getBoolean("dynBottom", false);
         p.pwrRight = sp.getBoolean("pwrRight", false);
         p.alt = sp.getBoolean("alt", false);
         p.altLeft = sp.getBoolean("altLeft", false);
@@ -209,6 +215,8 @@ public class Prefs {
         e.putFloat("wltpFullKm", wltpFullKm);
         e.putFloat("battDegrade", battDegrade);
         e.putBoolean("dynAutoCal", dynAutoCal);
+        e.putBoolean("dynPos24", dynPos24);
+        e.putBoolean("dynBottom", dynBottom);
         e.putBoolean("pwrRight", pwrRight);
         e.putBoolean("alt", alt);
         e.putBoolean("altLeft", altLeft);
@@ -270,6 +278,8 @@ public class Prefs {
         p.wltpFullKm = wltpFullKm;
         p.battDegrade = battDegrade;
         p.dynAutoCal = dynAutoCal;
+        p.dynPos24 = dynPos24;
+        p.dynBottom = dynBottom;
         p.perfDebug = perfDebug;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
@@ -347,6 +357,8 @@ public class Prefs {
                 + "\"wltpFullKm\":" + wltpFullKm + ","
                 + "\"battDegrade\":" + battDegrade + ","
                 + "\"dynAutoCal\":" + dynAutoCal + ","
+                + "\"dynPos24\":" + dynPos24 + ","
+                + "\"dynBottom\":" + dynBottom + ","
                 + "\"pwrLeft\":" + (!pwrRight) + ","
                 + "\"alt\":" + alt + ","
                 + "\"altLeft\":" + altLeft + ","
