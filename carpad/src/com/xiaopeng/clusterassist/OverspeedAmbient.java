@@ -4,6 +4,8 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
 
+import org.json.JSONObject;
+
 /**
  * 超速氛围灯提醒：车速 > 限速 × (1 + 比例) 时，红色（索引 1）亮度 100/0 快闪；
  * 条件解除后恢复进入前的颜色/亮度/模式/开关。
@@ -35,6 +37,9 @@ public final class OverspeedAmbient {
     private static AmbientCtl.State saved;
 
     private static volatile float lastSpeed = -1;
+    private static volatile float lastCarSpeed = -1;
+    private static volatile float lastLinkSpeed = -1;
+    private static volatile long lastLogAt;
     private static volatile int lastLim;
     private static volatile long lastAt;
     private static volatile String note = "未启动";
@@ -110,7 +115,10 @@ public final class OverspeedAmbient {
         }
         AmbientCtl.State s = AmbientCtl.snapshot();
         StringBuilder b = new StringBuilder();
-        b.append("车速 ").append(sps).append(" km/h   限速 ").append(lim);
+        b.append("车速 ").append(sps).append(" km/h")
+                .append("（CarProperty ").append(lastCarSpeed < 0 ? "无" : String.format(java.util.Locale.US, "%.0f", lastCarSpeed))
+                .append(" / 状态流 ").append(lastLinkSpeed < 0 ? "无" : String.format(java.util.Locale.US, "%.0f", lastLinkSpeed))
+                .append("）   限速 ").append(lim);
         b.append("\n状态：").append(alerting ? "红闪中" : note);
         b.append("\n氛围灯：").append(s.ok ? s.toString() : "读取失败");
         String err = AmbientCtl.lastError();
@@ -118,13 +126,37 @@ public final class OverspeedAmbient {
         return b.toString();
     }
 
+    /** 仪表状态流里的车速（daemon 的 DBus 快通道，2s 一帧） */
+    private static float linkSpeed() {
+        try {
+            String raw = IcLink.statusJson();
+            if (raw == null) return -1;
+            JSONObject o = new JSONObject(raw);
+            if (!o.has("speed")) return -1;
+            return (float) o.optDouble("speed", -1);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     private static void tick() {
         if (!running) return;
         Prefs p = prefs;
         long now = System.currentTimeMillis();
         Float sp = CarBridge.readSpeed();
-        lastSpeed = sp == null ? -1 : sp;
+        lastCarSpeed = sp == null ? -1 : sp;
+        lastLinkSpeed = linkSpeed();
+        // 普通 App uid 读 CarProperty 会被 CarPermissionManager 拒；失败就退回仪表状态流
+        lastSpeed = sp != null ? sp : lastLinkSpeed;
         lastLim = TlSource.lim();
+        if (now - lastLogAt >= 2000) {
+            lastLogAt = now;
+            Log.i(TAG, String.format(java.util.Locale.US,
+                    "speed car=%s link=%s use=%.1f lim=%d tlActive=%s ageMs=%d err=%s",
+                    lastCarSpeed < 0 ? "null" : String.format(java.util.Locale.US, "%.1f", lastCarSpeed),
+                    lastLinkSpeed < 0 ? "null" : String.format(java.util.Locale.US, "%.1f", lastLinkSpeed),
+                    lastSpeed, lastLim, TlSource.active(), IcLink.statusAgeMs(), CarBridge.lastError()));
+        }
         lastAt = now;
 
         boolean force = now < forcedUntil;

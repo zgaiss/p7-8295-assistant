@@ -282,7 +282,8 @@ public class MainActivity extends Activity {
         for(java.util.Map.Entry<String,java.util.ArrayList<View>> e:map.entrySet())group(body,e.getKey(),e.getValue());
     }
     private LinearLayout sectionPage(int id,String name,String intro) {
-        LinearLayout b=column();heading(b,name,intro,id!=1&&id!=2&&id!=5);register(id,b);return b;
+        boolean root=id==1||id==2||id==5||id==18||id==20||id==21||id==22;
+        LinearLayout b=column();heading(b,name,intro,!root);register(id,b);return b;
     }
     private void topSwitch(LinearLayout row,String title,String detail,PillSwitch sw,int page) {
         LinearLayout box=card(), inside=horizontal(),labels=column();
@@ -359,9 +360,9 @@ public class MainActivity extends Activity {
         navFrame.addView(navIndicator,new android.widget.FrameLayout.LayoutParams(0,0));
         LinearLayout nav=wide?column():horizontal();
         navFrame.addView(nav,new android.widget.FrameLayout.LayoutParams(-1,-2));
-        deckTabs=new TextView[5];navButtons=new LinearLayout[5];navIcons=new CarNavIcon[5];
-        String[] names={"概览","显示","内容","充电","系统"};int[] roots={1,20,21,5,22};
-        for(int i=0;i<5;i++){
+        deckTabs=new TextView[6];navButtons=new LinearLayout[6];navIcons=new CarNavIcon[6];
+        String[] names={"概览","显示","内容","氛围灯","充电","系统"};int[] roots={1,20,21,18,5,22};
+        for(int i=0;i<6;i++){
             final int page=roots[i];
             LinearLayout item=horizontal();
             item.setGravity(wide?Gravity.CENTER_VERTICAL:Gravity.CENTER);
@@ -427,7 +428,6 @@ public class MainActivity extends Activity {
         navRow(displayCard,"胎压 / 胎温",null,6);
         navRow(displayCard,"底部信息",null,7);
         navRow(displayCard,"显示细调","位置、配色及低频显示",11);
-        navRow(displayCard,"氛围灯","超速红闪与灯态",18);
         switchRow(displayCard,"盲区辅助显示",swBsd);
         displayRoot.addView(displayCard);space(displayRoot,12);displayRoot.addView(captureCard());
 
@@ -577,7 +577,8 @@ public class MainActivity extends Activity {
 
     private int parentPage(int i) {
         switch(i) {
-            case 6: case 7: case 11: case 18: return 20;   // 显示
+            case 6: case 7: case 11: return 20;            // 显示
+            case 18: return 1;                              // 氛围灯（顶层）
             case 4: case 8: return 21;                     // 导航与音乐
             case 0: case 10: case 12: case 13: case 17: case 3: return 22; // 系统
             case 14: case 15: case 16: return 5;           // 充电
@@ -594,13 +595,14 @@ public class MainActivity extends Activity {
             page.setVisibility(e.getKey()==currentPage?View.VISIBLE:View.GONE);
         }
         int tab;
-        if(i==5||i==14||i==15||i==16)tab=3;                       // 充电
+        if(i==18)tab=3;                                           // 氛围灯
+        else if(i==5||i==14||i==15||i==16)tab=4;                  // 充电
         else if(i==21||i==4||i==8)tab=2;                          // 导航与音乐
-        else if(i==20||i==6||i==7||i==11||i==18)tab=1;            // 显示
-        else if(i==22||i==0||i==10||i==12||i==13||i==17||i==3)tab=4; // 系统
+        else if(i==20||i==6||i==7||i==11)tab=1;                   // 显示
+        else if(i==22||i==0||i==10||i==12||i==13||i==17||i==3)tab=5; // 系统
         else tab=0;                                               // 概览
         int oldTab=selectedTab;selectedTab=tab;
-        for(int k=0;k<5;k++){
+        for(int k=0;k<6;k++){
             int tone=k==tab?ui.tagGreen:ui.textTitle;
             deckTabs[k].setTextColor(tone);navIcons[k].tint(tone);
             navButtons[k].setSelected(k==tab);
@@ -633,7 +635,7 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if(currentPage==1)super.onBackPressed();
-        else if(currentPage==5||currentPage==20||currentPage==21||currentPage==22)selectPage(1);
+        else if(currentPage==5||currentPage==18||currentPage==20||currentPage==21||currentPage==22)selectPage(1);
         else selectPage(parentPage(currentPage));
     }
     @Override protected void onSaveInstanceState(Bundle out) {
