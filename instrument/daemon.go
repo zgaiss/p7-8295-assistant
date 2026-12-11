@@ -229,7 +229,19 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		bl, _ := c.getI("get_host_eind_lbsd")
 		br, _ := c.getI("get_host_eind_rbsd")
 
+		// TSR 限速：CLUSTER 原厂限速牌。优先 espeed_limit，缺失时用 ind_trs_speed 兜底；
+		// 两个都是 (iii) 结构，callVal 取第 3 项。护栏 10–200，0/异常当作无限速牌。
+		lim, limOK := c.getI("get_host_espeed_limit")
+		if !limOK || lim < 10 || lim > 200 {
+			if trs, ok := c.getI("get_host_eind_trs_speed"); ok && trs >= 10 && trs <= 200 {
+				lim, limOK = trs, true
+			} else {
+				limOK = false
+			}
+		}
+
 		b.mu.Lock()
+		b.s.spdLim, b.s.spdLimOK = int(lim), limOK
 		// 车机推来的 kPa 级胎压优先。总线属性只有 0.1 bar 分辨率（四轮都显示 2.40），
 		// 车机 CarProperty 的 TPMS_PRxx 是 kPa，能到 0.01 bar（2.42/2.39/2.36/2.44）。
 		tpOK := false

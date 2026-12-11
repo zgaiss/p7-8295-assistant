@@ -126,6 +126,18 @@ public final class OverspeedAmbient {
         return b.toString();
     }
 
+    /** 仪表状态流里的 TSR 限速（daemon 读 ECluster get_host_espeed_limit） */
+    private static int linkLimit() {
+        try {
+            String raw = IcLink.statusJson();
+            if (raw == null) return 0;
+            JSONObject o = new JSONObject(raw);
+            return o.optInt("lim", 0);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
     /** 仪表状态流里的车速（daemon 的 DBus 快通道，2s 一帧） */
     private static float linkSpeed() {
         try {
@@ -148,14 +160,15 @@ public final class OverspeedAmbient {
         lastLinkSpeed = linkSpeed();
         // 普通 App uid 读 CarProperty 会被 CarPermissionManager 拒；失败就退回仪表状态流
         lastSpeed = sp != null ? sp : lastLinkSpeed;
-        lastLim = TlSource.lim();
+        int linkLim = linkLimit();
+        lastLim = linkLim > 0 ? linkLim : TlSource.lim();   // 仪表 TSR 优先，红绿灯 spd_limit 兜底
         if (now - lastLogAt >= 2000) {
             lastLogAt = now;
             Log.i(TAG, String.format(java.util.Locale.US,
-                    "speed car=%s link=%s use=%.1f lim=%d tlActive=%s ageMs=%d err=%s",
+                    "speed car=%s link=%s use=%.1f lim=%d linkLim=%d tlActive=%s ageMs=%d err=%s",
                     lastCarSpeed < 0 ? "null" : String.format(java.util.Locale.US, "%.1f", lastCarSpeed),
                     lastLinkSpeed < 0 ? "null" : String.format(java.util.Locale.US, "%.1f", lastLinkSpeed),
-                    lastSpeed, lastLim, TlSource.active(), IcLink.statusAgeMs(), CarBridge.lastError()));
+                    lastSpeed, lastLim, linkLim, TlSource.active(), IcLink.statusAgeMs(), CarBridge.lastError()));
         }
         lastAt = now;
 

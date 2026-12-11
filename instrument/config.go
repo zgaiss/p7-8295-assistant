@@ -580,6 +580,7 @@ type statusDoc struct {
 	Night         int       `json:"night"`
 	Gear          int32     `json:"gear"`
 	Speed         float64   `json:"speed"`
+	Lim           int       `json:"lim"` // TSR 限速 km/h，0=无（车机超速提醒用）
 	Mask          int       `json:"mask"`
 	TPMS          []float64 `json:"tpms"`    // bar，无效为 -1
 	TpmsSrc       string    `json:"tpmsSrc"` // bus=仪表总线(0.1bar) / car=车机CarProperty(0.01bar)
@@ -682,6 +683,7 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Mode:          mode,
 		Gear:          s.gear,
 		Speed:         s.speed,
+		Lim:           s.spdLim,
 		Mask:          cfg.mask(),
 		TPMS:          []float64{-1, -1, -1, -1},
 		Temp:          []float64{-999, -999, -999, -999},
