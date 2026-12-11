@@ -53,8 +53,8 @@ public class MainActivity extends Activity {
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
 
     private final List<TextView> chips = new ArrayList<>();
-    private TextView navConn, navDisp, navLyric, navChg, navDebug, navLog, tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvConnState, tvAdbAuth;
-    private ScrollView pageConn, pageDisp, pageLyric, pageDebug, pageChg;
+    private TextView navConn, navDisp, navAmb, navLyric, navChg, navDebug, navLog, tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvConnState, tvAdbAuth, tvAtlStatus, tvAtlTol;
+    private ScrollView pageConn, pageDisp, pageAmb, pageLyric, pageDebug, pageChg;
     private LinearLayout pageLog;
     private LyricPositionMap lyricMap;
     private TextView tvLyricPos, tvLyricPosState, tvLyricSize, tvTlDiag;
@@ -71,7 +71,7 @@ public class MainActivity extends Activity {
 
     private PillSwitch swMaster, swTpmsP, swTpmsD, swBsd, swTpmsHi, swCabin, swVolt, swNav, swLyric,
             swLyricBottom, swTripDist, swTripTime, swTripSpeed, swTripKwh, swDebug, swBridge, swTl,
-            swTlDemo;
+            swTlDemo, swAtl;
     private TextView tvZoomSpeed, tvZoomMs, tvScale, tvDx, tvDy, btnDayNight;
     private EditText etHost, etPort, etUser, etPass;
 
@@ -79,6 +79,8 @@ public class MainActivity extends Activity {
     private int tripBackup = -1;
 
     private boolean syncing;
+    /** 氛围灯状态轮询只允许一条循环，避免切页时叠加 */
+    private boolean atlTicking;
 
     /** 对齐原版：强制 density=192dpi（density 1.2）。
      *  车机中控屏 2400×1200 物理像素 -> 逻辑 2000×1000 dp，
@@ -104,6 +106,7 @@ public class MainActivity extends Activity {
         ui = new Ui(this);
         buildUi();
         selectPage(0);
+        OverspeedAmbient.start(prefs);
         if (prefs.bridge && prefs.master) PushService.start(this);
         main.postDelayed(new Runnable() {
             @Override public void run() { testConnection(false); }
@@ -169,12 +172,14 @@ public class MainActivity extends Activity {
 
         navConn = navItem("连接仪表", 0);
         navDisp = navItem("显示内容", 1);
+        navAmb = navItem("氛围灯", 6);
         navLyric = navItem("歌词设置", 4);
         navChg = navItem("充电模式", 5);
         navDebug = navItem("调试模式", 2);
         navLog = navItem("运行日志", 3);
         side.addView(navConn);
         side.addView(navDisp);
+        side.addView(navAmb);
         side.addView(navLyric);
         side.addView(navChg);
         side.addView(navDebug);
@@ -246,12 +251,14 @@ public class MainActivity extends Activity {
         content.setBackgroundColor(ui.bgMain);
         pageConn = scrollPage(buildConnectPage());
         pageDisp = scrollPage(buildDisplayPage());
+        pageAmb = scrollPage(buildAmbientPage());
         pageLyric = scrollPage(buildLyricPosPage());
         pageDebug = scrollPage(buildDebugPage());
         pageChg = scrollPage(buildChargePage());
         pageLog = buildLogPage();
         content.addView(pageConn);
         content.addView(pageDisp);
+        content.addView(pageAmb);
         content.addView(pageLyric);
         content.addView(pageChg);
         content.addView(pageDebug);
@@ -318,12 +325,12 @@ public class MainActivity extends Activity {
     }
 
     private void selectPage(int i) {
-        // 索引：0连接 1显示 2调试 3日志 4歌词设置 5充电模式。
-        View[] pages = {pageConn, pageDisp, pageDebug, pageLog, pageLyric, pageChg};
+        // 索引：0连接 1显示 2调试 3日志 4歌词设置 5充电模式 6氛围灯。
+        View[] pages = {pageConn, pageDisp, pageDebug, pageLog, pageLyric, pageChg, pageAmb};
         for (int k = 0; k < pages.length; k++) {
             pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
         }
-        TextView[] navs = {navConn, navDisp, navDebug, navLog, navLyric, navChg};
+        TextView[] navs = {navConn, navDisp, navDebug, navLog, navLyric, navChg, navAmb};
         for (int k = 0; k < navs.length; k++) {
             boolean on = k == i;
             navs[k].setTextColor(on ? ui.textTitle : ui.textNav);
@@ -334,6 +341,7 @@ public class MainActivity extends Activity {
         if (i == 3) refreshLog();
         if (i == 4) refreshLyricPosState();
         if (i == 5) refreshChargePageState();
+        if (i == 6) refreshAtlStatus();
     }
 
     // ---------------- 页 1：连接仪表 ----------------
@@ -1740,6 +1748,91 @@ public class MainActivity extends Activity {
         }, "p7-videores-restore").start();
     }
 
+    // ---------------- 页：氛围灯 ----------------
+
+    private LinearLayout buildAmbientPage() {
+        LinearLayout p = pageRoot();
+        p.addView(ui.pageHeader("氛围灯", pageChip()));
+
+        p.addView(ui.group("超速提醒"));
+        LinearLayout t = toggle("超速红闪", "",
+                "车速超过「限速 × (1 + 比例)」时，氛围灯变红并快闪；条件解除后恢复原颜色/亮度/开关（原本关着就保持关）",
+                prefs.atlAlert, new Setter() {
+                    @Override public void set(boolean v) {
+                        prefs.atlAlert = v;
+                        OverspeedAmbient.updatePrefs(prefs);
+                        if (!v) OverspeedAmbient.cancel();
+                    }
+                });
+        swAtl = (PillSwitch) t.getTag();
+        p.addView(ui.pair(t, null));
+
+        LinearLayout tol = ui.stepperItem("超速比例", fmtAtlTol(),
+                new View.OnClickListener() { @Override public void onClick(View v) { bumpAtlTol(-1); } },
+                new View.OnClickListener() { @Override public void onClick(View v) { bumpAtlTol(1); } });
+        tvAtlTol = (TextView) tol.getTag();
+        p.addView(tol);
+        p.addView(ui.hint("车速要超过 限速 × (1 + 该比例) 才触发；限速来自红绿灯 SDK 的 spd_limit，没有限速数据时不触发"));
+
+        p.addView(ui.sep());
+        p.addView(ui.group("状态"));
+        tvAtlStatus = ui.hint("");
+        tvAtlStatus.setTextColor(ui.textSub);
+        p.addView(tvAtlStatus);
+        p.addView(ui.buttonRow(ui.button("刷新状态", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshAtlStatus(); }
+        })));
+
+        p.addView(ui.sep());
+        p.addView(ui.group("调试"));
+        p.addView(ui.hint("不依赖车速和限速，直接强制红闪，用来确认灯控通道和恢复逻辑。"));
+        p.addView(ui.buttonRow(
+                ui.button("红闪 5 秒", true, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        OverspeedAmbient.test(5000);
+                        toast("已触发红闪 5 秒");
+                    }
+                }),
+                ui.button("停止并恢复", false, new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        OverspeedAmbient.cancel();
+                        toast("已停止红闪");
+                    }
+                })
+        ));
+        p.addView(ui.hint("氛围灯只有 20 个预定义色（1–20），红色用 1 号；"
+                + "自定义 RGB 被车型配置 isSupportAtlRgbColor=false 锁死。"));
+        return p;
+    }
+
+    private String fmtAtlTol() {
+        return prefs.atlTolPct + "%";
+    }
+
+    private void bumpAtlTol(int d) {
+        prefs.atlTolPct = Math.max(0, Math.min(50, prefs.atlTolPct + d * 5));
+        prefs.save(this);
+        if (tvAtlTol != null) tvAtlTol.setText(fmtAtlTol());
+    }
+
+    /** 氛围灯页可见时每秒刷新一次车速/限速/状态；只保留一条循环 */
+    private void refreshAtlStatus() {
+        if (tvAtlStatus == null) return;
+        tvAtlStatus.setText(OverspeedAmbient.status());
+        if (atlTicking) return;
+        atlTicking = true;
+        main.post(new Runnable() {
+            @Override public void run() {
+                if (pageAmb == null || pageAmb.getVisibility() != View.VISIBLE) {
+                    atlTicking = false;
+                    return;
+                }
+                if (tvAtlStatus != null) tvAtlStatus.setText(OverspeedAmbient.status());
+                main.postDelayed(this, 1000);
+            }
+        });
+    }
+
     private LinearLayout buildDebugPage() {
         LinearLayout p = pageRoot();
         p.addView(ui.pageHeader("调试模式", pageChip()));
@@ -2826,5 +2919,7 @@ public class MainActivity extends Activity {
         main.removeCallbacksAndMessages(null);
         pool.shutdownNow();
         deploy.reset();
+        // 昼夜切换会 recreate：只在这一页真正结束时才停掉守护，否则红闪会被打断
+        if (isFinishing()) OverspeedAmbient.stop();
     }
 }
