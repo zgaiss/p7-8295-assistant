@@ -37,6 +37,20 @@ public final class NightMode {
         }
     }
 
+    /**
+     * 界面/仪表实际使用的昼夜：优先用户显式选择（自动/强制日间/强制夜间），
+     * 自动再走下面的系统+天文判断。这样「仪表日夜配色」切到日间时，
+     * App 设置页和仪表会同时变，不会一个白一个黑。
+     */
+    public static boolean effectiveNight(Context c) {
+        try {
+            Prefs p = Prefs.load(c);
+            if ("day".equals(p.dayNight)) return false;
+            if ("night".equals(p.dayNight)) return true;
+        } catch (Throwable ignored) { }
+        return isNight(c);
+    }
+
     public static boolean isNight(Context c) {
         int mode = -1;
         try {

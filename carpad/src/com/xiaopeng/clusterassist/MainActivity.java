@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.res.Configuration;
+import android.database.ContentObserver;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -16,6 +17,7 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.util.Log;
@@ -69,6 +71,9 @@ public class MainActivity extends Activity {
     private PillSwitch swMaster, swBsd, swNav, swBridge, swTlDemo, swAtl;
     private TextView tvAtlStatus, tvAtlTol;
     private boolean atlTicking;
+    /** 昼夜设置变化监听：车机写 ui_night_mode 时立刻触发，不再等 30s 轮询 */
+    private ContentObserver nightObs;
+    private long lastNightRecreate;
     private View lyricModeRow, lyricScrollRow, lyricPauseRow, lyricSizeCard, legacyEntry,
             legacyOptionsCard, legacyTip, legacyLayoutControls, musicTieCard, bottomOccupiedHint,
             chargeStateRow, chargeWarnRow, chargePreviewHint, trafficDemoCard, trafficDemoHint;
@@ -80,6 +85,25 @@ public class MainActivity extends Activity {
      *  车机中控屏 2400×1200 物理像素 -> 逻辑 2000×1000 dp，
      *  让布局物理尺寸与原版 App 完全一致，不受系统 dpi 配置影响。
      *  实测这台车机的 car window 会覆盖 density，真正放大字号走 {@link Ui#FS}。 */
+    /** 检测到昼夜变化就重建；重建后新实例会重新计算 ui.night 并继续兜底轮询 */
+    private final Runnable nightCheck = new Runnable() {
+        @Override public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            try {
+                if (NightMode.effectiveNight(MainActivity.this) != ui.night) {
+                    long now=System.currentTimeMillis();
+                    if(now-lastNightRecreate<1500)return;   // observer + 兜底轮询可能同时触发
+                    lastNightRecreate=now;
+                    android.util.Log.i("P7Night",
+                            "昼夜变化，重建界面 " + (ui.night ? "夜间→日间" : "日间→夜间"));
+                    recreate();
+                    return;
+                }
+            } catch (Throwable ignored) { }
+            main.postDelayed(this, 5000);
+        }
+    };
+
     @Override
     protected void attachBaseContext(Context context) {
         try {
@@ -122,21 +146,20 @@ public class MainActivity extends Activity {
                 main.postDelayed(this, 1500);
             }
         }, 1500);
-        // 昼夜自动跟随：这台车机切昼夜不一定发标准 UiMode 配置变更，
-        // 每 30s 用与仪表同一套逻辑判一次；变了就重建界面换配色。
-        main.postDelayed(new Runnable() {
-            @Override public void run() {
-                try {
-                    if (NightMode.isNight(MainActivity.this) != ui.night) {
-                        android.util.Log.i("P7Night",
-                                "昼夜变化，重建界面 " + (ui.night ? "夜间→日间" : "日间→夜间"));
-                        recreate();
-                        return; // 旧 Activity 不再排下一次检查；新的 onCreate 会排
-                    }
-                } catch (Throwable ignored) { }
-                main.postDelayed(this, 30000);
+        // 昼夜自动跟随：这台车机切昼夜不一定发标准 UiMode 配置变更，只能自己判。
+        // 旧实现每 30s 才轮询一次，切主题最坏要等半分钟；现在用 ContentObserver 监听
+        // Settings.Secure.ui_night_mode（车机切日夜会写这个值），同时保留 5s 兜底轮询。
+        nightObs = new ContentObserver(main) {
+            @Override public void onChange(boolean self) {
+                main.removeCallbacks(nightCheck);
+                main.postDelayed(nightCheck, 300);
             }
-        }, 30000);
+        };
+        try {
+            getContentResolver().registerContentObserver(
+                    Settings.Secure.getUriFor("ui_night_mode"), false, nightObs);
+        } catch (Throwable ignored) { }
+        main.postDelayed(nightCheck, 5000);
     }
 
 
@@ -171,6 +194,13 @@ public class MainActivity extends Activity {
     private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
     private LinearLayout horizontal() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
     private int d(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
+    private int statusBarHeight() {
+        try {
+            int id=getResources().getIdentifier("status_bar_height","dimen","android");
+            if(id>0)return getResources().getDimensionPixelSize(id);
+        } catch(Throwable ignored){ }
+        return d(36);
+    }
     private TextView txt(String s,int sp,int color) {
         return ui.role(s,sp,color,false);
     }
@@ -297,6 +327,16 @@ public class MainActivity extends Activity {
 
     private void buildUi() {
         deckRoot=column();deckRoot.setBackgroundColor(ui.bgMain);
+        // 车机是沉浸式车窗口，内容默认顶到状态栏下面，返回按钮会被状态栏盖住点不到。
+        // 用真实 WindowInsets 把整页下移；拿不到 inset 时退回到状态栏资源高度。
+        deckRoot.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener(){
+            @Override public WindowInsets onApplyWindowInsets(View v,WindowInsets insets){
+                int top=insets.getSystemWindowInsetTop();
+                if(top<=0)top=statusBarHeight();
+                v.setPadding(0,top,0,0);
+                return insets;
+            }
+        });
         wide=getResources().getDisplayMetrics().widthPixels>=d(1060);
         LinearLayout rail=column();
         LinearLayout brand=horizontal();brand.setPadding(d(wide?16:0),0,0,0);
@@ -314,9 +354,9 @@ public class MainActivity extends Activity {
         navFrame.addView(navIndicator,new android.widget.FrameLayout.LayoutParams(0,0));
         LinearLayout nav=wide?column():horizontal();
         navFrame.addView(nav,new android.widget.FrameLayout.LayoutParams(-1,-2));
-        deckTabs=new TextView[3];navButtons=new LinearLayout[3];navIcons=new CarNavIcon[3];
-        String[] names={"仪表","充电","更多"};int[] roots={1,5,2};
-        for(int i=0;i<3;i++){
+        deckTabs=new TextView[5];navButtons=new LinearLayout[5];navIcons=new CarNavIcon[5];
+        String[] names={"概览","显示","内容","充电","系统"};int[] roots={1,20,21,5,22};
+        for(int i=0;i<5;i++){
             final int page=roots[i];
             LinearLayout item=horizontal();
             item.setGravity(wide?Gravity.CENTER_VERTICAL:Gravity.CENTER);
@@ -366,22 +406,42 @@ public class MainActivity extends Activity {
         LinearLayout actions=wide?horizontal():column();topSwitch(actions,"数据桥","权限与连接 ›",swBridge,10);if(wide)gap(actions,12);else space(actions,8);
         topSwitch(actions,"仪表投放","控制叠加显示",swMaster,-1);home.addView(actions);
         space(home,12);home.addView(healthStrip());space(home,12);
+        // 按「用户要完成的事」分五类：概览 / 显示 / 内容 / 充电 / 系统。
+        // 首页只留状态 + 快捷入口，具体功能各自归位。
         LinearLayout two=wide?horizontal():column();two.setGravity(Gravity.TOP);
-        LinearLayout daily=card();daily.addView(strong("显示内容",CarStyle.SECTION,ui.textTitle));
-        navRow(daily,"胎压 / 胎温",null,6);switchRow(daily,"导航信息",swNav);
-        navRow(daily,"音乐与歌词",null,4);switchRow(daily,"盲区辅助显示",swBsd);
-        navRow(daily,"底部信息",null,7);
-        if(wide){weight(two,daily,1.2f);gap(two,14);weight(two,captureCard(),1);}
-        else {two.addView(daily);space(two,12);two.addView(captureCard());} home.addView(two);
+        LinearLayout quick=card();quick.addView(strong("快捷入口",CarStyle.SECTION,ui.textTitle));
+        navRow(quick,"显示","画什么、怎么画",20);
+        navRow(quick,"导航与音乐","导航开关、歌词与音乐卡",21);
+        navRow(quick,"充电","充电界面、演示与播放器",5);
+        navRow(quick,"系统","连接、部署、诊断与维护",22);
+        if(wide){weight(two,quick,1.2f);gap(two,14);weight(two,captureCard(),1);}
+        else {two.addView(quick);space(two,12);two.addView(captureCard());} home.addView(two);
 
-        LinearLayout more=sectionPage(2,"更多设置","不常用的设置按用途放在这里。");
-        LinearLayout moreCard=card();
-        navRow(moreCard,"连接与部署","连接仪表与一键部署",0);
-        navRow(moreCard,"数据桥与权限","本地授权、通知权限、重启",10);
-        navRow(moreCard,"显示细调","位置、配色及低频显示",11);
-        navRow(moreCard,"诊断与日志","仪表状态、数据来源",12);
-        navRow(moreCard,"氛围灯","超速红闪与灯态",18);
-        navRow(moreCard,"维护与恢复","安装指引、仪表程序清理",13);more.addView(moreCard);
+        LinearLayout displayRoot=sectionPage(20,"显示","仪表画什么：内容、布局与灯光。");
+        LinearLayout displayCard=card();
+        navRow(displayCard,"胎压 / 胎温",null,6);
+        navRow(displayCard,"底部信息",null,7);
+        navRow(displayCard,"显示细调","位置、配色及低频显示",11);
+        navRow(displayCard,"氛围灯","超速红闪与灯态",18);
+        switchRow(displayCard,"盲区辅助显示",swBsd);
+        displayRoot.addView(displayCard);space(displayRoot,12);displayRoot.addView(captureCard());
+
+        LinearLayout contentRoot=sectionPage(21,"导航与音乐","导航开关、歌词与音乐卡。");
+        LinearLayout contentCard=card();
+        switchRow(contentCard,"导航信息",swNav);
+        navRow(contentCard,"音乐与歌词","歌词、字号与样式",4);
+        navRow(contentCard,"旧版歌词布局","关闭底部音乐卡后生效",8);
+        contentRoot.addView(contentCard);space(contentRoot,12);
+
+        LinearLayout systemRoot=sectionPage(22,"系统","连接、部署、诊断与维护。");
+        LinearLayout systemCard=card();
+        navRow(systemCard,"连接与部署",null,0);
+        navRow(systemCard,"数据桥与权限",null,10);
+        navRow(systemCard,"诊断与日志",null,12);
+        navRow(systemCard,"运行日志",null,3);
+        navRow(systemCard,"连接健康",null,17);
+        navRow(systemCard,"维护与恢复",null,13);
+        systemRoot.addView(systemCard);space(systemRoot,12);
         buildAmbientPageDeck();
 
         LinearLayout conn=sectionPage(0,"连接与部署","保留原有测试连接和部署流程。");
@@ -445,9 +505,9 @@ public class MainActivity extends Activity {
             View demoRow=(View)swTlDemo.getParent();
             if(trafficRows.remove(demoRow))trafficDemo.add(demoRow);
         }
-        group(layout,"红绿灯",trafficRows);
+        group(contentRoot,"红绿灯",trafficRows);
         group(layout,"原厂弹窗避让",display,"原厂弹窗避让");
-        musicTieCard=group(layout,"音乐卡兼容设置",musicTie);
+        musicTieCard=group(contentRoot,"音乐卡兼容设置",musicTie);
 
         LinearLayout health=sectionPage(17,"连接健康","数据发送、仪表回传和数据代理分别判断。");
         LinearLayout stateCard=card();detailsHealth=new TextView[3];
@@ -512,11 +572,11 @@ public class MainActivity extends Activity {
 
     private int parentPage(int i) {
         switch(i) {
-            case 4: case 6: case 7: case 17:return 1;
-            case 8:return 4;
-            case 14: case 15: case 16:return 5;
-            case 3:return 12;
-            default:return 2;
+            case 6: case 7: case 11: case 18: return 20;   // 显示
+            case 4: case 8: return 21;                     // 导航与音乐
+            case 0: case 10: case 12: case 13: case 17: case 3: return 22; // 系统
+            case 14: case 15: case 16: return 5;           // 充电
+            default: return 1;
         }
     }
     private void selectPage(int i) {
@@ -528,9 +588,14 @@ public class MainActivity extends Activity {
             page.animate().cancel();page.setAlpha(1f);page.setTranslationY(0f);
             page.setVisibility(e.getKey()==currentPage?View.VISIBLE:View.GONE);
         }
-        int tab=(i==1||i==4||i==6||i==7||i==8||i==17)?0:(i==5||i==14||i==15||i==16)?1:2;
+        int tab;
+        if(i==5||i==14||i==15||i==16)tab=3;                       // 充电
+        else if(i==21||i==4||i==8)tab=2;                          // 导航与音乐
+        else if(i==20||i==6||i==7||i==11||i==18)tab=1;            // 显示
+        else if(i==22||i==0||i==10||i==12||i==13||i==17||i==3)tab=4; // 系统
+        else tab=0;                                               // 概览
         int oldTab=selectedTab;selectedTab=tab;
-        for(int k=0;k<3;k++){
+        for(int k=0;k<5;k++){
             int tone=k==tab?ui.tagGreen:ui.textTitle;
             deckTabs[k].setTextColor(tone);navIcons[k].tint(tone);
             navButtons[k].setSelected(k==tab);
@@ -563,7 +628,8 @@ public class MainActivity extends Activity {
 
     @Override public void onBackPressed() {
         if(currentPage==1)super.onBackPressed();
-        else selectPage(currentPage==2||currentPage==5?1:parentPage(currentPage));
+        else if(currentPage==5||currentPage==20||currentPage==21||currentPage==22)selectPage(1);
+        else selectPage(parentPage(currentPage));
     }
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
@@ -2986,7 +3052,9 @@ public class MainActivity extends Activity {
         else prefs.dayNight = "auto";
         prefs.save(this);
         if (btnDayNight != null) btnDayNight.setText(dayNightLabel());
-        schedulePush(300, false);
+        schedulePush(0, false);
+        // 让设置页自己立刻跟着切（原先只推仪表，App 仍停在启动时的配色）
+        recreate();
     }
 
     private void copyCommands() {
@@ -3075,6 +3143,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        try { if(nightObs!=null)getContentResolver().unregisterContentObserver(nightObs); } catch(Throwable ignored){ }
+        main.removeCallbacks(nightCheck);
         if(navIndicator!=null)navIndicator.animate().cancel();
         if(ui!=null && ui.activeDialog!=null)ui.activeDialog.dismiss();
         if(deckRoot!=null)deckRoot.animate().cancel();

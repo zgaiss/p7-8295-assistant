@@ -32,7 +32,7 @@ public class Ui {
         this.c = c;
         // 和推给仪表的 night 字段走同一套判断。只看 Configuration.uiMode 在这台
         // 车机上不跟随：切昼夜不总发标准配置变更，界面会停在启动时的配色。
-        night = NightMode.isNight(c);
+        night = NightMode.effectiveNight(c);
         style = new CarStyle(night);
         bgRoot = style.page; bgMain = style.page; bgNavSel = style.selected;
         textTitle = style.ink; textNav = style.ink; textSub = style.muted;
