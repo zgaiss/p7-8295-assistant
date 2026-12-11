@@ -84,11 +84,7 @@ public final class OverspeedAmbient {
     public static void test(long ms) {
         forcedUntil = System.currentTimeMillis() + Math.max(1000, ms);
         note = "调试：强制红闪";
-        Handler hh = h;
-        if (hh != null) {
-            hh.removeCallbacks(tickR);
-            hh.post(tickR);
-        }
+        // 不主动 post：下一次 tick（≤500ms）自然读到 forcedUntil，避免出现两条 tick 循环
     }
 
     /** 调试：立即结束红闪并恢复 */
@@ -145,7 +141,10 @@ public final class OverspeedAmbient {
         }
 
         Handler hh = h;
-        if (hh != null) hh.postDelayed(tickR, alerting ? FLASH_MS : IDLE_MS);
+        if (hh != null) {
+            hh.removeCallbacks(tickR);   // 保证任何时刻只有一条 tick 循环
+            hh.postDelayed(tickR, alerting ? FLASH_MS : IDLE_MS);
+        }
     }
 
     private static synchronized void begin() {
