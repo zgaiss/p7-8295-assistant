@@ -66,7 +66,9 @@ public class MainActivity extends Activity {
     /** 彻底清理进行中标志，防连点重复触发 */
     private boolean cleaning;
 
-    private PillSwitch swMaster, swBsd, swNav, swBridge, swTlDemo;
+    private PillSwitch swMaster, swBsd, swNav, swBridge, swTlDemo, swAtl;
+    private TextView tvAtlStatus, tvAtlTol;
+    private boolean atlTicking;
     private View lyricModeRow, lyricScrollRow, lyricPauseRow, lyricSizeCard, legacyEntry,
             legacyOptionsCard, legacyTip, legacyLayoutControls, musicTieCard, bottomOccupiedHint,
             chargeStateRow, chargeWarnRow, chargePreviewHint, trafficDemoCard, trafficDemoHint;
@@ -106,6 +108,7 @@ public class MainActivity extends Activity {
                 deckRoot.setAlpha(0.62f);
             if(deckRoot.getAlpha()<1f)deckRoot.animate().alpha(1f).setDuration(260).start();
         }
+        OverspeedAmbient.start(prefs);
         if (prefs.bridge && prefs.master) PushService.start(this);
         main.postDelayed(new Runnable() {
             @Override public void run() { testConnection(false); }
@@ -376,7 +379,9 @@ public class MainActivity extends Activity {
         navRow(moreCard,"数据桥与权限","本地授权、通知权限、重启",10);
         navRow(moreCard,"显示细调","位置、配色及低频显示",11);
         navRow(moreCard,"诊断与日志","仪表状态、数据来源",12);
+        navRow(moreCard,"氛围灯","超速红闪与灯态",18);
         navRow(moreCard,"维护与恢复","安装指引、仪表程序清理",13);more.addView(moreCard);
+        buildAmbientPageDeck();
 
         LinearLayout conn=sectionPage(0,"连接与部署","保留原有测试连接和部署流程。");
         java.util.ArrayList<View> connRows=connection.remove("仪表地址（FTP，根目录 /data）");
@@ -540,6 +545,7 @@ public class MainActivity extends Activity {
         if(i==3)refreshLog();
         if(i==4||i==8)refreshLyricPosState();
         if(i==5||i==15||i==16)refreshChargePageState();
+        if(i==18)refreshAtlStatus();
     }
     private void positionNav(boolean animated) {
         if(selectedTab<0||navButtons==null)return;
@@ -2995,6 +3001,77 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------------- 页 18：氛围灯 ----------------
+
+    private void buildAmbientPageDeck() {
+        LinearLayout amb=sectionPage(18,"氛围灯","超速时红色快闪；条件解除后恢复原颜色/亮度/开关。");
+        LinearLayout config=card();
+        swAtl=new PillSwitch(this);
+        swAtl.setCheckedSilently(prefs.atlAlert);
+        swAtl.setOnChange(new PillSwitch.OnChange(){
+            @Override public void onChanged(PillSwitch sw,boolean checked){
+                prefs.atlAlert=checked;prefs.save(MainActivity.this);
+                OverspeedAmbient.updatePrefs(prefs);
+                if(!checked)OverspeedAmbient.cancel();
+            }
+        });
+        switchRow(config,"超速红闪",swAtl);
+        LinearLayout ratio=horizontal();ratio.setMinimumHeight(d(CarStyle.BUTTON));
+        weight(ratio,txt("超速比例",18,ui.textTitle),1);
+        ratio.addView(textAction("−",new Runnable(){ @Override public void run(){bumpAtlTol(-1);} }),
+                new LinearLayout.LayoutParams(d(CarStyle.BUTTON),d(CarStyle.BUTTON)));
+        tvAtlTol=txt(fmtAtlTol(),18,ui.textSub);
+        tvAtlTol.setGravity(Gravity.CENTER);
+        ratio.addView(tvAtlTol,new LinearLayout.LayoutParams(d(84),d(CarStyle.BUTTON)));
+        ratio.addView(textAction("+",new Runnable(){ @Override public void run(){bumpAtlTol(1);} }),
+                new LinearLayout.LayoutParams(d(CarStyle.BUTTON),d(CarStyle.BUTTON)));
+        config.addView(ratio);
+        config.addView(txt("超过 限速 × (1 + 比例) 触发；限速来自红绿灯 SDK 的 spd_limit，没有限速数据不触发。",13,ui.textSub));
+        amb.addView(config);space(amb,12);
+
+        LinearLayout state=card();
+        state.addView(strong("状态",CarStyle.SECTION,ui.textTitle));space(state,6);
+        tvAtlStatus=txt("",15,ui.textSub);state.addView(tvAtlStatus);
+        amb.addView(state);space(amb,12);
+
+        LinearLayout dbg=card();
+        dbg.addView(strong("调试",CarStyle.SECTION,ui.textTitle));space(dbg,4);
+        LinearLayout row=horizontal();
+        weight(row,textAction("红闪 5 秒",new Runnable(){ @Override public void run(){
+            OverspeedAmbient.test(5000);toast("已触发红闪 5 秒");
+        }}),1);
+        weight(row,textAction("停止并恢复",new Runnable(){ @Override public void run(){
+            OverspeedAmbient.cancel();toast("已停止红闪");
+        }}),1);
+        dbg.addView(row);
+        dbg.addView(txt("不依赖车速/限速，直接强制红闪，用来确认灯控通道和恢复逻辑。",13,ui.textSub));
+        amb.addView(dbg);space(amb,8);
+        amb.addView(txt("氛围灯只有 20 个预定义色（1–20），红色用 1 号；自定义 RGB 被 isSupportAtlRgbColor=false 锁死。",13,ui.textSub));
+    }
+
+    private String fmtAtlTol() {
+        return prefs.atlTolPct + "%";
+    }
+
+    private void bumpAtlTol(int step) {
+        prefs.atlTolPct=Math.max(0,Math.min(50,prefs.atlTolPct+step*5));
+        prefs.save(this);
+        if(tvAtlTol!=null)tvAtlTol.setText(fmtAtlTol());
+    }
+
+    /** 氛围灯页可见时每秒刷新车速/限速/灯态；只保留一条循环 */
+    private void refreshAtlStatus() {
+        if(tvAtlStatus==null)return;
+        tvAtlStatus.setText(OverspeedAmbient.status());
+        if(atlTicking)return;
+        atlTicking=true;
+        main.post(new Runnable(){ @Override public void run(){
+            if(currentPage!=18){atlTicking=false;return;}
+            if(tvAtlStatus!=null)tvAtlStatus.setText(OverspeedAmbient.status());
+            main.postDelayed(this,1000);
+        }});
+    }
+
     @Override
     protected void onDestroy() {
         if(navIndicator!=null)navIndicator.animate().cancel();
@@ -3007,5 +3084,6 @@ public class MainActivity extends Activity {
         main.removeCallbacksAndMessages(null);
         pool.shutdownNow();
         deploy.reset();
+        if (isFinishing()) OverspeedAmbient.stop();
     }
 }
