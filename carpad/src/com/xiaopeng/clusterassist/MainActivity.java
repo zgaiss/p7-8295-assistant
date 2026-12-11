@@ -318,10 +318,15 @@ public class MainActivity extends Activity {
         if(currentPage==3 && healthLog!=null)healthLog.setText(SettingsHealth.summary(healthFilter));
     }
     private LinearLayout captureCard() {
-        LinearLayout c=card();c.addView(strong("实车仪表截图",CarStyle.SECTION,ui.textTitle));space(c,18);
-        TextView placeholder=txt("等待实车抓帧",17,ui.textSub);placeholder.setGravity(Gravity.CENTER);
-        placeholder.setBackground(ui.round(ui.logBg,12));c.addView(placeholder,new LinearLayout.LayoutParams(-1,d(150)));
-        space(c,10);c.addView(txt("只用实车原图，不使用模拟画面。",14,ui.textSub));
+        LinearLayout c=card();
+        c.addView(strong("仪表布局示意",CarStyle.SECTION,ui.textTitle));space(c,12);
+        final InstrumentPreview pv=new InstrumentPreview(this,prefs,ui.night);
+        c.addView(pv,new LinearLayout.LayoutParams(-1,-2));
+        space(c,6);
+        c.addView(textAction("刷新示意",new Runnable(){ @Override public void run(){
+            pv.invalidate();toast("已按当前开关刷新");
+        }}));
+        c.addView(txt("按当前开关生成的大致位置，不是实车截图。",14,ui.textSub));
         return c;
     }
 
