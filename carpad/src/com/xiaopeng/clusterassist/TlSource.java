@@ -80,6 +80,11 @@ public final class TlSource {
     private static volatile int ret = 2;
     private static volatile int distM;
     private static volatile int lim;
+
+    /** 最近一次解析到的限速（km/h），0 = 没有 */
+    public static int lim() {
+        return lim;
+    }
     /** 最近一次读到「新鲜」日志的时刻；0 = 从未读到 */
     private static volatile long freshAt;
     /** 相位签名，用于判断要不要立刻重推 */

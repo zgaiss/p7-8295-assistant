@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.22.25）
+# P7 仪表助手 · 源码（v2.24.0）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.22.25 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 177）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.24.0 的完整源码，对应 APK：`P7仪表助手-原生版.apk`（versionCode 255）。
 
 ---
 
@@ -327,6 +327,19 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - 实测充电相关 D-Bus：空闲约 4 次/秒、充电中约 5 次/秒；`hud.log` 每 60 秒打一行 `充电采样: … 轻探针 N 次、整页 M 次`。
     - `applySignal` 同时处理挡位/车速/盲区的事件（属性名是下划线风格、值是 `(ii?x)` 结构，取第 3 项）；盲区仍只在 `bsdSrc="bus"` 时采信。
 
+15. **氛围灯超速红闪（v2.24.0 新增）**。
+
+    - 车机左侧新增「氛围灯」页：超速红闪开关、超速比例（默认 10%）、实时状态、调试按钮。
+    - 触发条件：`CarBridge.readSpeed()`（CarProperty `VCU_RAW_CAR_SPEED 0x21601225`）
+      > `TlSource.lim()` × (1 + 比例)；限速来自红绿灯 SDK 日志的 `spd_limit`，**没有限速数据时不触发**。
+    - 触发时保存现场（开关/颜色/亮度/模式/颜色类型），切 1 号红 + `stable` + 亮度 100/0 以 2 Hz 闪；
+      结束后先还原颜色/亮度/模式，**延迟 700 ms 再还原开关**——否则颜色写入会把原本关闭的灯重新点亮（实车踩过）。
+    - 通道：`ServiceManager("XuiServiceManager") → IXUIService.getXUIService("ambient") → IAmbient`，
+      权限 `com.xiaopeng.xuimanager.permission.XUI_AMBIENTLIGHT`（normal，安装即授予）。
+    - 限制：只有 20 个预定义色（1–20），自定义 RGB 被车型配置 `isSupportAtlRgbColor=false` 锁死；
+      前挡风灯是独立开关（系统设置 `atl_speaker`），不在本页控制。
+    - 调试：页面「红闪 5 秒」「停止并恢复」；日志 TAG `P7AtlGuard`（守护）/ `P7Atl`（灯控）。
+
 ## 五、目录
 
 仓库顶层：
@@ -355,6 +368,8 @@ carpad/
     CarProbe.java          常驻车辆数据代理的客户端与生命周期（电压/温度/胎压 + tl/nav 日志）
     Deploy.java            FTP 部署与状态读取（状态优先取长连接）
     ChargeAnim.java        逐帧投屏（仪表缺播放器时的回落通道）
+    AmbientCtl.java        氛围灯 IAmbient 反射客户端（开关/颜色/亮度/模式）
+    OverspeedAmbient.java  超速红闪守护：车速 vs 限速，红闪与现场恢复
     Ftp.java IcRpc.java IcRelay.java    传输层
   assets/
     p7assist               仪表端二进制（构建后替换）

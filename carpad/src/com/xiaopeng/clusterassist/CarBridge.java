@@ -24,6 +24,7 @@ public class CarBridge {
     private static final int PROP_12V_CURR = 0x21601216; // VCU_EBSBATT_CURR
     private static final int PROP_BSD_LEFT = 0x21402624; // SCU_BSD_LEFT_WARNING
     private static final int PROP_BSD_RIGHT = 0x21402623; // SCU_BSD_RIGHT_WARNING
+    private static final int PROP_SPEED = 0x21601225;      // VCU_RAW_CAR_SPEED（float，km/h）
 
     private static Object propApi;
     private static ClassLoader carLoader;
@@ -108,6 +109,17 @@ public class CarBridge {
             if (!quiet) Log.w(TAG, String.format("读 0x%08x 失败: %s", id, lastErr));
             return null;
         }
+    }
+
+    /**
+     * 实时车速（km/h）；读不到返回 null。
+     *
+     * <p>超速红闪用这个值，不依赖仪表 HTTP 状态流：即使 9003 没连上，
+     * 车机本地 CarProperty 仍然能读到。</p>
+     */
+    public static Float readSpeed() {
+        Object v = raw(PROP_SPEED, true);
+        return v instanceof Number ? ((Number) v).floatValue() : null;
     }
 
     /** 12V 电压（V）；读不到返回 null */

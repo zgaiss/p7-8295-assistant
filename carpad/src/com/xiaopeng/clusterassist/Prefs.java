@@ -84,6 +84,10 @@ public class Prefs {
     public boolean tripSpeed = true;
     public boolean tripKwh = true;
     public boolean debug = false;
+    /** 超速红闪：车速 > 限速 × (1 + atlTolPct%) 时，氛围灯红色（索引 1）亮度快闪 */
+    public boolean atlAlert = false;
+    /** 超速比例（%）：车速要超过 限速 × (1 + 该比例) 才触发，默认 10% */
+    public int atlTolPct = 10;
 
     /** 底部中央 4 项：odo/tripKm/tripMin/tripAvg/tripKwh/soc/range/outside，空字符串=不显示 */
     public String[] bottomItems = {"odo", "tripKm", "tripAvg", "tripKwh"};
@@ -166,6 +170,8 @@ public class Prefs {
         p.tripSpeed = sp.getBoolean("tripSpeed", true);
         p.tripKwh = sp.getBoolean("tripKwh", true);
         p.debug = sp.getBoolean("debug", false);
+        p.atlAlert = sp.getBoolean("atlAlert", false);
+        p.atlTolPct = sp.getInt("atlTolPct", 10);
         String bottom = sp.getString("bottomItems", "");
         if (bottom != null && bottom.length() > 0) {
             String[] a = bottom.split(",", -1);
@@ -240,6 +246,8 @@ public class Prefs {
         e.putBoolean("tripSpeed", tripSpeed);
         e.putBoolean("tripKwh", tripKwh);
         e.putBoolean("debug", debug);
+        e.putBoolean("atlAlert", atlAlert);
+        e.putInt("atlTolPct", atlTolPct);
         e.putString("bottomItems", bottomCsv());
         e.putFloat("zoomSpeed", zoomSpeed);
         e.putFloat("zoomMs", zoomMs);
