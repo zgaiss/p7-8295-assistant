@@ -25,14 +25,13 @@ public class PillSwitch extends View {
     private float anim;
     private ValueAnimator animator;
     private OnChange listener;
-    private final boolean night;
+    private final CarStyle style;
+    private final android.animation.ArgbEvaluator colors=new android.animation.ArgbEvaluator();
     private final float dpi;
 
     public PillSwitch(Context c) {
         super(c);
-        night = (c.getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
-                == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        style = new CarStyle(NightMode.isNight(c));
         dpi = c.getResources().getDisplayMetrics().density;
         dot.setColor(0xFFFFFFFF);
         setClickable(true);
@@ -72,8 +71,9 @@ public class PillSwitch extends View {
     private void animateTo(boolean v) {
         float to = v ? 1f : 0f;
         if (animator != null) animator.cancel();
+        if(!ValueAnimator.areAnimatorsEnabled()){anim=to;invalidate();return;}
         animator = ValueAnimator.ofFloat(anim, to);
-        animator.setDuration(140);
+        animator.setDuration(220);
         animator.setInterpolator(new DecelerateInterpolator());
         animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override public void onAnimationUpdate(ValueAnimator a) {
@@ -84,17 +84,18 @@ public class PillSwitch extends View {
         animator.start();
     }
 
+    @Override protected void onDetachedFromWindow(){if(animator!=null)animator.cancel();anim=checked?1f:0f;super.onDetachedFromWindow();}
+
     @Override protected void onDraw(Canvas canvas) {
-        float w = getWidth(), h = getHeight();
-        rect.set(0, 0, w, h);
-        int on = night ? 0xFF089969 : 0xFF0DCA85;
-        int off = night ? 0xFF31333A : 0xFFCDD4DD;
-        track.setColor(checked || anim > 0.5f ? on : off);
-        float r = h / 2f;
-        canvas.drawRoundRect(rect, r, r, track);
-        float d = 16f * dpi;
-        float margin = 3f * dpi;
+        float w=getWidth(), h=getHeight();
+        float trackH=Math.min(h,27f*dpi);
+        float r=trackH/2f, y=h/2f;
+        rect.set(0,y-r,w,y+r);
+        track.setColor((Integer)colors.evaluate(anim,style.trackOff,style.accent));
+        canvas.drawRoundRect(rect,r,r,track);
+        float d=Math.min(18f*dpi,trackH-4f*dpi);
+        float margin=4f*dpi;
         float x = margin + anim * (w - margin * 2 - d);
-        canvas.drawCircle(x + d / 2f, r, d / 2f, dot);
+        canvas.drawCircle(x + d / 2f, y, d / 2f, dot);
     }
 }

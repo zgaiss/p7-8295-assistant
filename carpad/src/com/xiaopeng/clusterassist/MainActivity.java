@@ -1,7 +1,6 @@
 package com.xiaopeng.clusterassist;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -53,32 +52,27 @@ public class MainActivity extends Activity {
     private final ExecutorService pool = Executors.newSingleThreadExecutor();
 
     private final List<TextView> chips = new ArrayList<>();
-    private TextView navConn, navDisp, navLyric, navChg, navDebug, navLog, tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvConnState, tvAdbAuth;
-    private ScrollView pageConn, pageDisp, pageLyric, pageDebug, pageChg;
-    private LinearLayout pageLog;
+    private TextView tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvCleanup, tvConnState, tvAdbAuth;
     private LyricPositionMap lyricMap;
     private TextView tvLyricPos, tvLyricPosState, tvLyricSize, tvTlDiag;
     private SeekBar sbLyricSize;
     /** 同步滑杆时抑制 onProgressChanged，避免 setMax 的 0 进度把当前值写成 80% */
+    private boolean syncing;
     private boolean syncingLyricSize;
     private static final String[] BOTTOM_IDS = {"odo", "tripKm", "tripMin", "tripAvg", "tripKwh", "soc", "range", "outside"};
     private static final String[] BOTTOM_NAMES = {"总里程", "启动后里程", "启动后时间", "平均车速", "平均能耗", "电量", "续航", "车外温度"};
     /** 「恢复默认位置」按钮：锁定歌词位置时置灰，避免绕过锁定 */
     private TextView btnLyricReset;
-    private TextView btnStart, btnStop;
     /** 彻底清理进行中标志，防连点重复触发 */
     private boolean cleaning;
 
-    private PillSwitch swMaster, swTpmsP, swTpmsD, swBsd, swTpmsHi, swCabin, swVolt, swNav, swLyric,
-            swLyricBottom, swTripDist, swTripTime, swTripSpeed, swTripKwh, swDebug, swBridge, swTl,
-            swTlDemo;
+    private PillSwitch swMaster, swBsd, swNav, swBridge, swTlDemo;
+    private View lyricModeRow, lyricScrollRow, lyricPauseRow, lyricSizeCard, legacyEntry,
+            legacyOptionsCard, legacyTip, legacyLayoutControls, musicTieCard, bottomOccupiedHint,
+            chargeStateRow, chargeWarnRow, chargePreviewHint, trafficDemoCard, trafficDemoHint;
+    private TextView[] cornerModeButtons;
     private TextView tvZoomSpeed, tvZoomMs, tvScale, tvDx, tvDy, btnDayNight;
     private EditText etHost, etPort, etUser, etPass;
-
-    /** 打开「歌词显示在下方」之前，底部中央区域四个开关的状态（bit0~3），-1 = 没有备份 */
-    private int tripBackup = -1;
-
-    private boolean syncing;
 
     /** 对齐原版：强制 density=192dpi（density 1.2）。
      *  车机中控屏 2400×1200 物理像素 -> 逻辑 2000×1000 dp，
@@ -103,7 +97,15 @@ public class MainActivity extends Activity {
         deploy = new Deploy(this, prefs);
         ui = new Ui(this);
         buildUi();
-        selectPage(0);
+        selectPage(b==null?1:b.getInt("p7-settings-page",1));
+        if(b!=null) {
+            View page=deckPages.get(currentPage);
+            int scrollY=b.getInt("p7-settings-scroll",0);
+            if(page instanceof ScrollView)page.post(new Runnable(){public void run(){page.scrollTo(0,scrollY);}});
+            if(b.getBoolean("p7-settings-night",ui.night)!=ui.night && android.animation.ValueAnimator.areAnimatorsEnabled())
+                deckRoot.setAlpha(0.62f);
+            if(deckRoot.getAlpha()<1f)deckRoot.animate().alpha(1f).setDuration(260).start();
+        }
         if (prefs.bridge && prefs.master) PushService.start(this);
         main.postDelayed(new Runnable() {
             @Override public void run() { testConnection(false); }
@@ -112,6 +114,7 @@ public class MainActivity extends Activity {
         main.postDelayed(new Runnable() {
             @Override public void run() {
                 refreshAdbAuth();
+                refreshDeck();
                 main.postDelayed(this, 1500);
             }
         }, 1500);
@@ -147,122 +150,420 @@ public class MainActivity extends Activity {
 
     // ---------------- 骨架 ----------------
 
+    private int currentPage=1;
+    private LinearLayout deckRoot, deckScreen;
+    private TextView[] deckTabs, overviewHealth, detailsHealth;
+    private LinearLayout[] navButtons;
+    private CarNavIcon[] navIcons;
+    private View navIndicator;
+    private android.widget.FrameLayout navFrame;
+    private boolean wide;
+    private int selectedTab=-1;
+    private boolean reduceMotion(){return !android.animation.ValueAnimator.areAnimatorsEnabled();}
+    private TextView healthLog;
+    private String healthFilter="全部";
+    private final java.util.LinkedHashMap<Integer, View> deckPages=new java.util.LinkedHashMap<>();
+
+    private LinearLayout column() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+    private LinearLayout horizontal() { LinearLayout l=new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
+    private int d(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
+    private TextView txt(String s,int sp,int color) {
+        return ui.role(s,sp,color,false);
+    }
+    private TextView strong(String s,int sp,int color) { return ui.role(s,sp,color,true); }
+    private LinearLayout card() {
+        LinearLayout l=column(); l.setBackground(ui.round(ui.style.card,CarStyle.CARD_RADIUS));
+        l.setPadding(d(CarStyle.CARD_X),d(CarStyle.CARD_Y),d(CarStyle.CARD_X),d(CarStyle.CARD_Y));return l;
+    }
+    private void space(LinearLayout l,int h) { l.addView(new View(this),new LinearLayout.LayoutParams(1,d(h))); }
+    private void rule(LinearLayout l) { View v=new View(this);v.setBackgroundColor(ui.sep);l.addView(v,new LinearLayout.LayoutParams(-1,d(1))); }
+    private void gap(LinearLayout l,int w) { l.addView(new View(this),new LinearLayout.LayoutParams(d(w),1)); }
+    private void weight(LinearLayout l,View v,float w) { l.addView(v,new LinearLayout.LayoutParams(0,-2,w)); }
+    private TextView textAction(String title,Runnable action) {
+        TextView t=txt(title,16,ui.tagGreen);t.setGravity(Gravity.CENTER_VERTICAL);t.setPadding(d(12),0,d(12),0);
+        t.setMinHeight(d(CarStyle.TARGET));t.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ action.run(); }});t.setFocusable(true);return t;
+    }
+    private void heading(LinearLayout body,String title,String intro,boolean back) {
+        if(back) body.addView(textAction("‹ 返回",new Runnable(){ @Override public void run(){ selectPage(parentPage(currentPage)); }}));
+        TextView h=strong(title,CarStyle.TITLE,ui.textTitle);h.setPadding(d(4),0,0,0);h.setAccessibilityHeading(true);body.addView(h);
+        if(intro!=null) {space(body,4);TextView sub=txt(intro,CarStyle.BODY,ui.textSub);sub.setPadding(d(4),0,0,0);body.addView(sub);}
+        space(body,16);
+    }
+    private void navRow(LinearLayout box,String title,String note,int page) {
+        LinearLayout line=horizontal();line.setMinimumHeight(d(CarStyle.BUTTON));line.setPadding(0,d(5),0,d(5));
+        LinearLayout text=column();text.addView(txt(title,18,ui.textTitle));
+        if(note!=null)text.addView(txt(note,14,ui.textSub));
+        weight(line,text,1);line.addView(txt("›",24,ui.tagGreen));line.setContentDescription(title);
+        line.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ selectPage(page); }});line.setFocusable(true);
+        box.addView(line);rule(box);
+    }
+    private void switchRow(LinearLayout box,String title,PillSwitch sw) {
+        moveOut(sw);sw.setContentDescription(title);
+        LinearLayout line=horizontal();line.setMinimumHeight(d(CarStyle.BUTTON));
+        weight(line,txt(title,18,ui.textTitle),1);line.addView(sw,new LinearLayout.LayoutParams(d(54),d(CarStyle.TARGET)));
+        box.addView(line);rule(box);
+    }
+    private void moveOut(View v) { if(v.getParent() instanceof ViewGroup)((ViewGroup)v.getParent()).removeView(v); }
+    private void register(int number,LinearLayout inner) {
+        inner.setPadding(d(26),d(18),d(26),d(18));
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+        scroll.addView(inner,new ScrollView.LayoutParams(-1,-2));
+        putPage(number,scroll);
+    }
+    private void putPage(int number,View page) {
+        deckPages.put(number,page);deckScreen.addView(page,new LinearLayout.LayoutParams(-1,-1));page.setVisibility(View.GONE);
+    }
+    private java.util.LinkedHashMap<String, java.util.ArrayList<View>> takeSections(LinearLayout src) {
+        java.util.LinkedHashMap<String,java.util.ArrayList<View>> map=new java.util.LinkedHashMap<>();
+        java.util.ArrayList<View> part=null;
+        while(src.getChildCount()>0) {
+            View v=src.getChildAt(0);src.removeViewAt(0);
+            Object tag=v.getTag();
+            if(tag instanceof Ui.Section) {
+                part=new java.util.ArrayList<>();map.put(((Ui.Section)tag).name,part);
+            } else if(part!=null && !Boolean.FALSE.equals(tag) && meaningful(v)) part.add(v);
+        }
+        return map;
+    }
+    private boolean meaningful(View v) {
+        if(v.getTag() instanceof PillSwitch && ((PillSwitch)v.getTag()).getParent()!=v) return false;
+        if(v instanceof TextView) return true;
+        if(v instanceof LinearLayout) {
+            LinearLayout l=(LinearLayout)v;
+            for(int k=0;k<l.getChildCount();k++) if(meaningful(l.getChildAt(k)))return true;
+            return false;
+        }
+        return !(v.getClass()==View.class);
+    }
+    private LinearLayout group(LinearLayout body,String title,java.util.ArrayList<View> views) {
+        if(views==null || views.isEmpty())return null;
+        LinearLayout block=card();block.addView(strong(title,CarStyle.SECTION,ui.textTitle));space(block,7);
+        for(View v:views)if(meaningful(v))block.addView(v);
+        body.addView(block);space(body,12);return block;
+    }
+    private LinearLayout group(LinearLayout body,String title,java.util.Map<String,java.util.ArrayList<View>> map,String old) {
+        return group(body,title,map.remove(old));
+    }
+    private void remainder(LinearLayout body,java.util.Map<String,java.util.ArrayList<View>> map) {
+        for(java.util.Map.Entry<String,java.util.ArrayList<View>> e:map.entrySet())group(body,e.getKey(),e.getValue());
+    }
+    private LinearLayout sectionPage(int id,String name,String intro) {
+        LinearLayout b=column();heading(b,name,intro,id!=1&&id!=2&&id!=5);register(id,b);return b;
+    }
+    private void topSwitch(LinearLayout row,String title,String detail,PillSwitch sw,int page) {
+        LinearLayout box=card(), inside=horizontal(),labels=column();
+        labels.addView(strong(title,CarStyle.SECTION,ui.textTitle));
+        TextView detailView=txt(detail,13,page<0?ui.textSub:ui.tagGreen);
+        if(page>=0){detailView.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ selectPage(page); }});}
+        detailView.setMinHeight(d(CarStyle.TARGET));detailView.setGravity(Gravity.CENTER_VERTICAL);
+        labels.addView(detailView);weight(inside,labels,1);moveOut(sw);sw.setContentDescription(title);
+        inside.addView(sw,new LinearLayout.LayoutParams(d(54),d(CarStyle.TARGET)));box.addView(inside);if(row.getOrientation()==LinearLayout.HORIZONTAL)weight(row,box,1);else row.addView(box);
+    }
+    private LinearLayout healthStrip() {
+        LinearLayout strip=horizontal();strip.setBackground(ui.round(ui.style.card,CarStyle.CARD_RADIUS));
+        strip.setPadding(d(22),d(16),d(22),d(16));overviewHealth=new TextView[3];
+        String[] tags={"HTTP 连接","仪表回传","数据代理"};
+        for(int i=0;i<3;i++){
+            if(i>0)gap(strip,13);
+            LinearLayout col=column();col.addView(strong(tags[i],CarStyle.BODY,ui.textTitle));
+            TextView state=txt("等待数据",14,ui.textSub);col.addView(state);overviewHealth[i]=state;
+            weight(strip,col,1);
+        }
+        strip.addView(textAction("详情 ›",new Runnable(){ @Override public void run(){ selectPage(17); }}));
+        return strip;
+    }
+    private void refreshDeck() {
+        if(overviewHealth==null)return;
+        String[] current=SettingsHealth.read(prefs);
+        for(int i=0;i<3;i++){
+            int color=current[i].startsWith("正常")||current[i].startsWith("最近状态") ? ui.tagGreen :
+                    current[i].equals("已暂停")?ui.textSub:ui.tagWarn;
+            overviewHealth[i].setText(current[i]);overviewHealth[i].setTextColor(color);
+            if(detailsHealth!=null){detailsHealth[i].setText(current[i]);detailsHealth[i].setTextColor(color);}
+        }
+        if(currentPage==3 && healthLog!=null)healthLog.setText(SettingsHealth.summary(healthFilter));
+    }
+    private LinearLayout captureCard() {
+        LinearLayout c=card();c.addView(strong("实车仪表截图",CarStyle.SECTION,ui.textTitle));space(c,18);
+        TextView placeholder=txt("等待实车抓帧",17,ui.textSub);placeholder.setGravity(Gravity.CENTER);
+        placeholder.setBackground(ui.round(ui.logBg,12));c.addView(placeholder,new LinearLayout.LayoutParams(-1,d(150)));
+        space(c,10);c.addView(txt("只用实车原图，不使用模拟画面。",14,ui.textSub));
+        return c;
+    }
+
     private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.HORIZONTAL);
-        root.setBackgroundColor(ui.bgRoot);
-
-        LinearLayout side = new LinearLayout(this);
-        side.setOrientation(LinearLayout.VERTICAL);
-        side.setPadding(ui.dp(12), ui.dp(16), ui.dp(12), ui.dp(12));
-
-        TextView title = ui.t("P7 仪表助手", 21, ui.textTitle);
-        title.setTypeface(ui.bold);
-        title.setPadding(ui.dp(12), 0, 0, 0);
-        side.addView(title);
-        TextView sub = ui.t("车机端 · 控制仪表", 11, ui.textVer);
-        sub.setPadding(ui.dp(12), ui.dp(4), 0, 0);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.bottomMargin = ui.dp(12);
-        side.addView(sub, slp);
-
-        navConn = navItem("连接仪表", 0);
-        navDisp = navItem("显示内容", 1);
-        navLyric = navItem("歌词设置", 4);
-        navChg = navItem("充电模式", 5);
-        navDebug = navItem("调试模式", 2);
-        navLog = navItem("运行日志", 3);
-        side.addView(navConn);
-        side.addView(navDisp);
-        side.addView(navLyric);
-        side.addView(navChg);
-        side.addView(navDebug);
-        side.addView(navLog);
-
-        LinearLayout master = new LinearLayout(this);
-        master.setOrientation(LinearLayout.HORIZONTAL);
-        master.setGravity(Gravity.CENTER_VERTICAL);
-        master.setPadding(ui.dp(12), ui.dp(12), 0, 0);
-        master.addView(ui.t("投放开关", 13, ui.textSub),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        swMaster = new PillSwitch(this);
-        swMaster.setCheckedSilently(prefs.master);
-        swMaster.setOnChange(new PillSwitch.OnChange() {
-            @Override public void onChanged(PillSwitch sw, boolean checked) {
-                prefs.master = checked;
-                prefs.save(MainActivity.this);
-                syncProjectButtons();
-                toast(checked ? "已开始投放" : "已停止投放");
-                if (checked && prefs.bridge) PushService.start(MainActivity.this);
-                schedulePush(120, true);
-            }
-        });
-        master.addView(swMaster, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(22)));
-        side.addView(master);
-
-        View spacer = new View(this);
-        side.addView(spacer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        // 左下角版本号从 manifest 读，永远跟随 versionName——之前写死 v2.0.0 从不更新。
-        String appVer;
-        try {
-            appVer = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Throwable t) {
-            appVer = "?";
+        deckRoot=column();deckRoot.setBackgroundColor(ui.bgMain);
+        wide=getResources().getDisplayMetrics().widthPixels>=d(1060);
+        LinearLayout rail=column();
+        LinearLayout brand=horizontal();brand.setPadding(d(wide?16:0),0,0,0);
+        android.widget.ImageView mark=new android.widget.ImageView(this);
+        mark.setImageResource(R.drawable.ic_app);
+        brand.addView(mark,new LinearLayout.LayoutParams(d(44),d(44)));
+        gap(brand,12);
+        brand.addView(strong("仪表助手",23,ui.textTitle));
+        TextView theme=txt("跟随车机 · "+(ui.night?"夜间":"日间"),CarStyle.CAPTION,ui.textSub);
+        navFrame=new android.widget.FrameLayout(this);
+        navFrame.setBackground(wide?null:ui.round(ui.style.cancel,16));
+        navIndicator=new View(this);
+        navIndicator.setBackground(ui.round(ui.style.selected,15));
+        navIndicator.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        navFrame.addView(navIndicator,new android.widget.FrameLayout.LayoutParams(0,0));
+        LinearLayout nav=wide?column():horizontal();
+        navFrame.addView(nav,new android.widget.FrameLayout.LayoutParams(-1,-2));
+        deckTabs=new TextView[3];navButtons=new LinearLayout[3];navIcons=new CarNavIcon[3];
+        String[] names={"仪表","充电","更多"};int[] roots={1,5,2};
+        for(int i=0;i<3;i++){
+            final int page=roots[i];
+            LinearLayout item=horizontal();
+            item.setGravity(wide?Gravity.CENTER_VERTICAL:Gravity.CENTER);
+            if(wide)item.setPadding(d(16),0,d(16),0);
+            item.setFocusable(true);item.setOnClickListener(new View.OnClickListener(){public void onClick(View v){selectPage(page);}});
+            item.setContentDescription(names[i]);
+            CarNavIcon icon=new CarNavIcon(this,i);
+            item.addView(icon,new LinearLayout.LayoutParams(d(wide?28:20),d(wide?28:20)));
+            gap(item,wide?16:8);
+            TextView label=strong(names[i],wide?26:18,ui.textTitle);
+            item.addView(label);
+            LinearLayout.LayoutParams lp=wide?new LinearLayout.LayoutParams(-1,d(86)):new LinearLayout.LayoutParams(0,d(52),1);
+            if(wide&&i>0)lp.topMargin=d(18);
+            nav.addView(item,lp);navButtons[i]=item;deckTabs[i]=label;navIcons[i]=icon;
         }
-        TextView ver = ui.t("v" + appVer, 10, ui.textVer);
-        ver.setGravity(Gravity.CENTER);
-        side.addView(ver, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(side, new LinearLayout.LayoutParams(ui.dp(176), ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // 右侧整列：顶部常驻声明条 + 下面的页面容器
-        LinearLayout right = new LinearLayout(this);
-        right.setOrientation(LinearLayout.VERTICAL);
-
-        // 显眼声明：所有页面都看得到（放在滚动态页面之外，不随内容滚走）
-        String noticeText = "本软件免费开源，仅供学习研究，禁止倒卖！";
-        android.text.SpannableString noticeSs = new android.text.SpannableString(noticeText);
-        // 后半句「禁止倒卖！」用红色强调，一眼能看到重点
-        int emphAt = noticeText.indexOf("禁止倒卖");
-        if (emphAt >= 0) {
-            noticeSs.setSpan(new android.text.style.ForegroundColorSpan(ui.tagRed),
-                    emphAt, noticeText.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            noticeSs.setSpan(new android.text.style.StyleSpan(Typeface.BOLD),
-                    emphAt, noticeText.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        navFrame.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){ public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){positionNav(false);} });
+        deckScreen=column();
+        if(wide) {
+            LinearLayout shell=horizontal();shell.setGravity(Gravity.TOP);
+            rail.setPadding(d(22),d(24),d(16),0);
+            rail.addView(brand);space(rail,34);rail.addView(navFrame);
+            space(rail,22);theme.setPadding(d(16),0,0,0);rail.addView(theme);
+            shell.addView(rail,new LinearLayout.LayoutParams(d(368),-1));
+            View divider=new View(this);divider.setBackgroundColor(ui.sep);
+            shell.addView(divider,new LinearLayout.LayoutParams(d(1),-1));
+            shell.addView(deckScreen,new LinearLayout.LayoutParams(0,-1,1));
+            deckRoot.addView(shell,new LinearLayout.LayoutParams(-1,0,1));
+        }else{
+            LinearLayout header=horizontal();header.setPadding(d(20),d(8),d(20),d(8));
+            weight(header,brand,1);header.addView(theme);deckRoot.addView(header);
+            LinearLayout.LayoutParams tabs=new LinearLayout.LayoutParams(-1,-2);
+            tabs.setMargins(d(20),0,d(20),d(4));deckRoot.addView(navFrame,tabs);
+            deckRoot.addView(deckScreen,new LinearLayout.LayoutParams(-1,0,1));
         }
-        TextView notice = ui.t(noticeText, 15, ui.tagWarn);
-        notice.setText(noticeSs);
-        notice.setGravity(Gravity.CENTER);
-        notice.setTypeface(ui.bold);
-        notice.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
-        notice.setBackground(ui.stroke(ui.night ? 0x4DE4AC6F : 0x2EB0752A, ui.tagWarn, 12, 1));
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.setMargins(ui.dp(20), ui.dp(12), ui.dp(20), 0);
-        right.addView(notice, nlp);
+        TextView foot=txt("本软件免费开源，仅供学习研究，禁止倒卖！",13,ui.textSub);
+        foot.setPadding(d(24),d(7),d(24),d(8));deckRoot.addView(foot);
 
-        FrameLayout content = new FrameLayout(this);
-        content.setBackgroundColor(ui.bgMain);
-        pageConn = scrollPage(buildConnectPage());
-        pageDisp = scrollPage(buildDisplayPage());
-        pageLyric = scrollPage(buildLyricPosPage());
-        pageDebug = scrollPage(buildDebugPage());
-        pageChg = scrollPage(buildChargePage());
-        pageLog = buildLogPage();
-        content.addView(pageConn);
-        content.addView(pageDisp);
-        content.addView(pageLyric);
-        content.addView(pageChg);
-        content.addView(pageDebug);
-        content.addView(pageLog);
-        right.addView(content, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        java.util.Map<String,java.util.ArrayList<View>> display=takeSections(buildDisplayPage());
+        java.util.Map<String,java.util.ArrayList<View>> connection=takeSections(buildConnectPage());
+        java.util.Map<String,java.util.ArrayList<View>> lyric=takeSections(buildLyricPosPage());
+        java.util.Map<String,java.util.ArrayList<View>> charge=takeSections(buildChargePage());
+        java.util.Map<String,java.util.ArrayList<View>> debug=takeSections(buildDebugPage());
 
-        setContentView(root);
-        if (ui.xpFont != null) applyXpFont(root, ui.xpFont);   // 全局套用普惠体
-        syncProjectButtons();
+        swMaster=new PillSwitch(this);swMaster.setCheckedSilently(prefs.master);
+        swMaster.setOnChange(new PillSwitch.OnChange(){ @Override public void onChanged(PillSwitch sw,boolean checked){setProject(checked);} });
+        LinearLayout home=sectionPage(1,"仪表显示","日常显示与连接状态");
+        LinearLayout actions=wide?horizontal():column();topSwitch(actions,"数据桥","权限与连接 ›",swBridge,10);if(wide)gap(actions,12);else space(actions,8);
+        topSwitch(actions,"仪表投放","控制叠加显示",swMaster,-1);home.addView(actions);
+        space(home,12);home.addView(healthStrip());space(home,12);
+        LinearLayout two=wide?horizontal():column();two.setGravity(Gravity.TOP);
+        LinearLayout daily=card();daily.addView(strong("显示内容",CarStyle.SECTION,ui.textTitle));
+        navRow(daily,"胎压 / 胎温",null,6);switchRow(daily,"导航信息",swNav);
+        navRow(daily,"音乐与歌词",null,4);switchRow(daily,"盲区辅助显示",swBsd);
+        navRow(daily,"底部信息",null,7);
+        if(wide){weight(two,daily,1.2f);gap(two,14);weight(two,captureCard(),1);}
+        else {two.addView(daily);space(two,12);two.addView(captureCard());} home.addView(two);
+
+        LinearLayout more=sectionPage(2,"更多设置","不常用的设置按用途放在这里。");
+        LinearLayout moreCard=card();
+        navRow(moreCard,"连接与部署","连接仪表与一键部署",0);
+        navRow(moreCard,"数据桥与权限","本地授权、通知权限、重启",10);
+        navRow(moreCard,"显示细调","位置、配色及低频显示",11);
+        navRow(moreCard,"诊断与日志","仪表状态、数据来源",12);
+        navRow(moreCard,"维护与恢复","安装指引、仪表程序清理",13);more.addView(moreCard);
+
+        LinearLayout conn=sectionPage(0,"连接与部署","保留原有测试连接和部署流程。");
+        java.util.ArrayList<View> connRows=connection.remove("仪表地址（FTP，根目录 /data）");
+        if(connRows!=null && !connRows.isEmpty()) {
+            java.util.ArrayList<View> primary=new java.util.ArrayList<>();
+            primary.add(pageChip());primary.add(connRows.remove(connRows.size()-1));
+            group(conn,"连接仪表",primary);
+            final LinearLayout address=card();
+            address.setVisibility(View.GONE);
+            address.addView(strong("地址与账号",18,ui.textTitle));
+            for(View v:connRows)address.addView(v);
+            conn.addView(textAction("地址与账号  ›",new Runnable(){ @Override public void run(){
+                address.setVisibility(address.isShown()?View.GONE:View.VISIBLE);
+            }}));
+            conn.addView(address);space(conn,12);
+        }
+        java.util.ArrayList<View> deployRows=connection.remove("程序部署（仪表 /data/p7assist）");
+        java.util.ArrayList<View> dangerRows=new java.util.ArrayList<>();
+        if(deployRows!=null&&!deployRows.isEmpty()) dangerRows.add(deployRows.remove(deployRows.size()-1));
+        group(conn,"部署校验",deployRows);
+        LinearLayout bridge=sectionPage(10,"数据桥与权限","数据桥总开关在首页。这里保留授权和重启。");
+        group(bridge,"本地车机授权",connection,"本地ADB授权（车机本地，导航/电压/盲区都靠它）");
+        group(bridge,"通知权限与数据桥",connection,"数据桥（车机 → 仪表）");
+
+        LinearLayout tires=sectionPage(6,"胎压 / 胎温","驻车、行车仍分别设置。");
+        group(tires,"显示与数据源",display,"中央SR车模区域");
+        LinearLayout bottom=sectionPage(7,"底部信息","沿用原有四项上限和排列顺序。");
+        bottomOccupiedHint=ui.note("底部数据目前让位给旧版「歌词显示在下方」。在音乐与歌词的旧版布局里可关闭。");
+        bottom.addView(bottomOccupiedHint);
+        group(bottom,"选择显示项",display,"底部数据行（最多选 4 项）");
+
+        LinearLayout music=sectionPage(4,"音乐与歌词","歌词、样式与字号。");
+        java.util.ArrayList<View> commonLyrics=lyric.remove("歌词显示");
+        commonLyrics.addAll(lyric.remove("歌词显示补充"));
+        group(music,"歌词设置",commonLyrics);lyricSizeCard=group(music,"字号",lyric,"歌词大小");
+        LinearLayout musicNav=card();navRow(musicNav,"旧版歌词布局","背景、对齐、锁定与位置",8);music.addView(musicNav);legacyEntry=musicNav;
+        LinearLayout legacy=sectionPage(8,"旧版歌词布局","关闭底部音乐卡后才影响仪表。");
+        legacyTip=ui.note("请先开启歌词并关闭「底部音乐卡」，再设置旧版布局。");legacy.addView(legacyTip);
+        legacyOptionsCard=group(legacy,"旧版样式与位置",lyric,"旧版左上角歌词（关闭「底部音乐卡」后生效）");
+        java.util.ArrayList<View> musicTie = lyric.remove("音乐卡兼容设置");
+        remainder(legacy,lyric);
+
+        LinearLayout chg=sectionPage(5,"充电模式","充电界面独立设置，演示和诊断另开。");
+        group(chg,"充电界面",charge,"充电界面");
+        LinearLayout chgNav=card();navRow(chgNav,"驻车演示",null,14);navRow(chgNav,"播放器与资源",null,15);
+        navRow(chgNav,"充电数据自检",null,16);chg.addView(chgNav);space(chg,12);chg.addView(captureCard());
+        LinearLayout demo=sectionPage(14,"驻车演示","沿用现有模拟数值和警示预览。");
+        group(demo,"演示项",charge,"调试");
+        LinearLayout player=sectionPage(15,"播放器与资源","资源、帧率、状态和写屏选项。");
+        group(player,"播放器维护",charge,"播放器");
+        LinearLayout raw=sectionPage(16,"充电数据自检","查看已有充电状态与原始数据。");
+        group(raw,"自检",charge,"充电数据自检");remainder(raw,charge);
+
+        LinearLayout layout=sectionPage(11,"显示细调","仪表叠加层配置与车机设置主题独立。");
+        group(layout,"仪表日夜配色",debug,"日夜配色");group(layout,"车模动画",debug,"缩放设置");
+        group(layout,"位置与比例",debug,"位置微调");group(layout,"电压与温度",display,"左下角区域（行车模式右侧）");
+        java.util.ArrayList<View> trafficRows=display.remove("红绿灯（路口读秒）");
+        java.util.ArrayList<View> trafficDemo=new java.util.ArrayList<>();
+        if(trafficRows!=null && swTlDemo.getParent() instanceof View) {
+            View demoRow=(View)swTlDemo.getParent();
+            if(trafficRows.remove(demoRow))trafficDemo.add(demoRow);
+        }
+        group(layout,"红绿灯",trafficRows);
+        group(layout,"原厂弹窗避让",display,"原厂弹窗避让");
+        musicTieCard=group(layout,"音乐卡兼容设置",musicTie);
+
+        LinearLayout health=sectionPage(17,"连接健康","数据发送、仪表回传和数据代理分别判断。");
+        LinearLayout stateCard=card();detailsHealth=new TextView[3];
+        String[] hs={"HTTP 连接","仪表回传","数据代理"};
+        String[] notes={"收到发送回执不等于所有内容均已上屏。","根据最后一次收到的 HTTP 状态判断。","快照能收到，不代表每个字段都有有效读数。"};
+        for(int i=0;i<3;i++){stateCard.addView(strong(hs[i],18,ui.textTitle));detailsHealth[i]=txt("",16,ui.textSub);
+            stateCard.addView(detailsHealth[i]);stateCard.addView(txt(notes[i],14,ui.textSub));space(stateCard,12);}
+        navRow(stateCard,"检查车机授权",null,10);navRow(stateCard,"查看运行日志",null,3);health.addView(stateCard);
+
+        LinearLayout diag=sectionPage(12,"诊断与日志","先检查连接和数据，再查看原文。");
+        LinearLayout dl=card();navRow(dl,"连接健康",null,17);navRow(dl,"运行日志",null,3);diag.addView(dl);space(diag,12);
+        group(diag,"仪表状态",debug,"仪表状态（status.json，2 秒刷新）");group(diag,"红绿灯自检",debug,"红绿灯自检");
+        trafficDemoHint=ui.note("如需预览模拟相位，请先开启「红绿灯读秒」。");diag.addView(trafficDemoHint);
+        trafficDemoCard=group(diag,"红绿灯模拟",trafficDemo);
+        group(diag,"盲区调试",debug,"实验功能");group(diag,"数据来源",debug,"数据来源");
+
+        LinearLayout maint=sectionPage(13,"维护与恢复","沿用原有确认流程，不在首页放清理按钮。");
+        group(maint,"首次安装",connection,"首次安装（只需一次）");
+        group(maint,"仪表程序维护",dangerRows);group(maint,"进程维护",debug,"危险操作");
+        display.remove("导航地图区域"); // 导航开关已在首页。
+        remainder(layout,display);remainder(maint,connection);remainder(diag,debug);
+
+        LinearLayout logs=sectionPage(3,"运行日志","先看按来源分组的事件；原始日志仍可查看和复制。");
+        LinearLayout digest=card(), filters=horizontal();digest.addView(strong("最近事件",20,ui.textTitle));
+        String[] filterLabels={"全部","HTTP","仪表","代理"};
+        TextView[] filterButtons=new TextView[filterLabels.length];
+        filters.setBackground(ui.round(ui.style.cancel,14));filters.setPadding(d(3),d(3),d(3),d(3));
+        for(int fi=0;fi<filterLabels.length;fi++){
+            String source=filterLabels[fi];TextView filter=textAction(source,new Runnable(){public void run(){
+                healthFilter=source;updateFilters(filterButtons,filterLabels);refreshDeck();
+            }});
+            filter.setGravity(Gravity.CENTER);
+            filter.setPadding(d(3),0,d(3),0);
+            filters.addView(filter,new LinearLayout.LayoutParams(0,d(CarStyle.TARGET),1));
+            filterButtons[fi]=filter;
+        }
+        updateFilters(filterButtons,filterLabels);
+        digest.addView(filters);healthLog=txt("",16,ui.textSub);digest.addView(healthLog);logs.addView(digest);space(logs,12);
+        LinearLayout rawLogs=buildLogPage();rawLogs.setVisibility(View.GONE);
+        logs.addView(textAction("展开 / 收起原始日志",new Runnable(){ @Override public void run(){rawLogs.setVisibility(rawLogs.isShown()?View.GONE:View.VISIBLE);} }));
+        logs.addView(rawLogs,new LinearLayout.LayoutParams(-1,d(400)));
+
+        setContentView(deckRoot);
+        getWindow().setStatusBarColor(ui.bgMain);
+        getWindow().setNavigationBarColor(ui.bgMain);
+        View decor=getWindow().getDecorView();
+        int lighting=View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        int prior=decor.getSystemUiVisibility();
+        decor.setSystemUiVisibility(ui.night?prior & ~lighting:prior | lighting);
+        if(ui.xpFont!=null)applyXpFont(deckRoot,ui.xpFont);
+        refreshConditionalOptions();refreshDeck();
+    }
+
+    private void updateFilters(TextView[] buttons,String[] labels){
+        for(int i=0;i<buttons.length;i++){
+            boolean selected=healthFilter.equals(labels[i]);
+            buttons[i].setSelected(selected);
+            buttons[i].setTextColor(selected?ui.tagGreen:ui.textTitle);
+            buttons[i].setBackground(selected?ui.round(ui.style.selected,12):null);
+        }
+    }
+
+    private int parentPage(int i) {
+        switch(i) {
+            case 4: case 6: case 7: case 17:return 1;
+            case 8:return 4;
+            case 14: case 15: case 16:return 5;
+            case 3:return 12;
+            default:return 2;
+        }
+    }
+    private void selectPage(int i) {
+        if(!deckPages.containsKey(i))i=1;
+        int previous=currentPage;
+        currentPage=i;
+        for(java.util.Map.Entry<Integer,View> e:deckPages.entrySet()){
+            View page=e.getValue();
+            page.animate().cancel();page.setAlpha(1f);page.setTranslationY(0f);
+            page.setVisibility(e.getKey()==currentPage?View.VISIBLE:View.GONE);
+        }
+        int tab=(i==1||i==4||i==6||i==7||i==8||i==17)?0:(i==5||i==14||i==15||i==16)?1:2;
+        int oldTab=selectedTab;selectedTab=tab;
+        for(int k=0;k<3;k++){
+            int tone=k==tab?ui.tagGreen:ui.textTitle;
+            deckTabs[k].setTextColor(tone);navIcons[k].tint(tone);
+            navButtons[k].setSelected(k==tab);
+        }
+        positionNav(oldTab>=0&&oldTab!=tab);
+        if(oldTab>=0&&previous!=i&&!reduceMotion()){
+            View incoming=deckPages.get(i);
+            incoming.setAlpha(.72f);incoming.setTranslationY(d(oldTab!=tab&&tab<oldTab?-12:12));
+            incoming.animate().alpha(1).translationY(0).setDuration(280).start();
+        }
+        refreshDeck();
+        if(i==12)refreshStatus(false);
+        if(i==3)refreshLog();
+        if(i==4||i==8)refreshLyricPosState();
+        if(i==5||i==15||i==16)refreshChargePageState();
+    }
+    private void positionNav(boolean animated) {
+        if(selectedTab<0||navButtons==null)return;
+        View target=navButtons[selectedTab];
+        if(target.getWidth()==0||target.getHeight()==0)return;
+        ViewGroup.LayoutParams lp=navIndicator.getLayoutParams();
+        if(lp.width!=target.getWidth()||lp.height!=target.getHeight()){
+            lp.width=target.getWidth();lp.height=target.getHeight();navIndicator.setLayoutParams(lp);
+        }
+        navIndicator.animate().cancel();
+        if(animated&&!reduceMotion())navIndicator.animate().translationX(target.getLeft()).translationY(target.getTop()).setDuration(220).start();
+        else{navIndicator.setTranslationX(target.getLeft());navIndicator.setTranslationY(target.getTop());}
+    }
+
+    @Override public void onBackPressed() {
+        if(currentPage==1)super.onBackPressed();
+        else selectPage(currentPage==2||currentPage==5?1:parentPage(currentPage));
+    }
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("p7-settings-page",currentPage);
+        View page=deckPages.get(currentPage);
+        out.putInt("p7-settings-scroll",page==null?0:page.getScrollY());
+        out.putBoolean("p7-settings-night",ui.night);
     }
 
     /** 对齐原版：把整棵视图树的字体统一成普惠体（保留各自的粗体/等宽样式） */
@@ -280,29 +581,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private TextView navItem(String label, final int idx) {
-        TextView v = ui.t(label, 16, ui.textNav);
-        v.setPadding(ui.dp(12), ui.dp(11), ui.dp(12), ui.dp(11));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = ui.dp(4);
-        v.setLayoutParams(lp);
-        v.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View x) { selectPage(idx); }
-        });
-        return v;
-    }
-
-    private ScrollView scrollPage(LinearLayout inner) {
-        ScrollView sv = new ScrollView(this);
-        sv.setPadding(ui.dp(26), ui.dp(19), ui.dp(26), ui.dp(16));
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setLayoutParams(new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        sv.addView(inner);
-        return sv;
-    }
-
     private LinearLayout pageRoot() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
@@ -317,25 +595,6 @@ public class MainActivity extends Activity {
         return c;
     }
 
-    private void selectPage(int i) {
-        // 索引：0连接 1显示 2调试 3日志 4歌词设置 5充电模式。
-        View[] pages = {pageConn, pageDisp, pageDebug, pageLog, pageLyric, pageChg};
-        for (int k = 0; k < pages.length; k++) {
-            pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
-        }
-        TextView[] navs = {navConn, navDisp, navDebug, navLog, navLyric, navChg};
-        for (int k = 0; k < navs.length; k++) {
-            boolean on = k == i;
-            navs[k].setTextColor(on ? ui.textTitle : ui.textNav);
-            navs[k].setTypeface(on ? ui.bold : (ui.xpFont != null ? ui.xpFont : Typeface.DEFAULT));
-            navs[k].setBackground(on ? ui.round(ui.bgNavSel, 12) : null);
-        }
-        if (i == 2) refreshStatus(false);
-        if (i == 3) refreshLog();
-        if (i == 4) refreshLyricPosState();
-        if (i == 5) refreshChargePageState();
-    }
-
     // ---------------- 页 1：连接仪表 ----------------
 
     private LinearLayout buildConnectPage() {
@@ -347,7 +606,7 @@ public class MainActivity extends Activity {
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setGravity(Gravity.CENTER_VERTICAL);
         etHost = ui.input(prefs.host, InputType.TYPE_CLASS_TEXT, 0);
-        row1.addView(etHost, new LinearLayout.LayoutParams(0, ui.dp(44), 1f));
+        row1.addView(etHost, new LinearLayout.LayoutParams(0, ui.dp(CarStyle.TARGET), 1f));
         TextView colon = ui.t(":", 22, ui.textGrp);
         colon.setPadding(ui.dp(8), 0, ui.dp(8), 0);
         row1.addView(colon);
@@ -362,11 +621,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r2lp.topMargin = ui.dp(10);
         etUser = ui.input(prefs.user, InputType.TYPE_CLASS_TEXT, 0);
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(0, ui.dp(44), 1f);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(0, ui.dp(CarStyle.TARGET), 1f);
         ulp.rightMargin = ui.dp(10);
         row2.addView(etUser, ulp);
         etPass = ui.input(prefs.pass, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
-        row2.addView(etPass, new LinearLayout.LayoutParams(0, ui.dp(44), 1f));
+        row2.addView(etPass, new LinearLayout.LayoutParams(0, ui.dp(CarStyle.TARGET), 1f));
         p.addView(row2, r2lp);
         tvConnState = ui.hint("默认 172.20.1.40:2221、用户 root、空密码；FTP 账号就是仪表 /data 的写入口");
         p.addView(tvConnState);
@@ -420,7 +679,7 @@ public class MainActivity extends Activity {
                 }),
                 ui.button("重新授权", false, new View.OnClickListener() {
                     @Override public void onClick(View v) {
-                        new AlertDialog.Builder(MainActivity.this)
+                        ui.dialog()
                                 .setTitle("重新授权")
                                 .setMessage("将清除本地密钥并重新生成，连接时车机屏幕会重新弹「允许 USB 调试」。继续吗？")
                                 .setPositiveButton("继续", new DialogInterface.OnClickListener() {
@@ -446,18 +705,15 @@ public class MainActivity extends Activity {
         p.addView(ui.buttonRow(
                 ui.button("校验部署", false, new View.OnClickListener() {
                     @Override public void onClick(View v) { verifyDeploy(); }
-                }),
-                ui.button("读取状态", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) { refreshStatus(true); }
                 })));
-        // 卸载/清理：不可逆操作，单独一行 + 二次确认，避免误触
-        p.addView(ui.buttonRow(
-                ui.button("卸载并还原仪表", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) { confirmUninstall(); }
-                }),
-                ui.button("彻底清理", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) { confirmFullCleanup(); }
-                })));
+        LinearLayout cleanupControls=column();
+        cleanupControls.addView(ui.buttonRow(ui.button("彻底清理仪表程序", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmFullCleanup(); }
+        })));
+        tvCleanup=ui.note("");
+        tvCleanup.setVisibility(View.GONE);
+        cleanupControls.addView(tvCleanup);
+        p.addView(cleanupControls);
 
         p.addView(ui.sep());
         p.addView(ui.group("数据桥（车机 → 仪表）"));
@@ -508,12 +764,6 @@ public class MainActivity extends Activity {
         p.addView(ui.buttonRow(
                 ui.button("复制安装命令", false, new View.OnClickListener() {
                     @Override public void onClick(View v) { copyCommands(); }
-                }),
-                ui.button("复制卸载命令", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        copyToClipboard("cd /data/p7assist\nsh uninstall-autostart.sh\n./p7assistctl stop\nrm -rf /data/p7assist");
-                        toast("卸载命令已复制");
-                    }
                 })));
         return p;
     }
@@ -524,39 +774,22 @@ public class MainActivity extends Activity {
         LinearLayout p = pageRoot();
         p.addView(ui.pageHeader("显示内容", pageChip()));
 
-        p.addView(ui.group("投放控制（作用在仪表那块屏）"));
-        btnStart = ui.button("开始投放", true, new View.OnClickListener() {
-            @Override public void onClick(View v) { setProject(true); }
-        });
-        btnStop = ui.button("停止投放", false, new View.OnClickListener() {
-            @Override public void onClick(View v) { setProject(false); }
-        });
-        p.addView(ui.buttonRow(btnStart, btnStop));
-        p.addView(ui.hint("开始 = 仪表显示并叠加前景层；停止 = 清屏 + 关层，程序仍在，可秒开"));
-
-
-        // 左下角区域：电压 / 车内温度 二选一
         p.addView(ui.group("左下角区域（行车模式右侧）"));
-        // 真互斥：打开一个自动关掉另一个，两个永远不可能同时开。
-        LinearLayout r4 = toggle("蓄电池电压", "二选一", "显示小电瓶电压（与车内温度互斥，打开此项会自动关闭另一项）", prefs.volt,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.volt = v;
-                    if (v && prefs.cabin) {
-                        prefs.cabin = false;
-                        silentSet(swCabin, false);
-                    }
-                } });
-        swVolt = (PillSwitch) r4.getTag();
-        LinearLayout r5 = toggle("车内温度", "二选一", "显示车内温度（与蓄电池电压互斥，打开此项会自动关闭另一项）", prefs.cabin,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.cabin = v;
-                    if (v && prefs.volt) {
-                        prefs.volt = false;
-                        silentSet(swVolt, false);
-                    }
-                } });
-        swCabin = (PillSwitch) r5.getTag();
-        p.addView(ui.pair(r4, r5));
+        LinearLayout choices=horizontal();
+        choices.setPadding(d(4),d(4),d(4),d(4));
+        choices.setBackground(ui.round(ui.style.cancel,14));
+        String[] labels={"关闭","蓄电池电压","车内温度"};
+        cornerModeButtons=new TextView[labels.length];
+        for(int i=0;i<labels.length;i++){
+            final int mode=i;
+            TextView label=textAction(labels[i],new Runnable(){public void run(){setCornerMode(mode);}});
+            label.setGravity(Gravity.CENTER);label.setPadding(d(4),0,d(4),0);
+            choices.addView(label,new LinearLayout.LayoutParams(0,d(CarStyle.BUTTON),1));
+            cornerModeButtons[i]=label;
+        }
+        p.addView(choices);
+        p.addView(ui.note("电压和车温二选一，沿用当前版本的设置逻辑。"));
+        updateCornerMode();
 
         // 瞬时功率条：仪表左侧窄条，数字+单位+能量柱+括号槽，随电门实时变化
         p.addView(ui.group("瞬时功率条"));
@@ -727,10 +960,8 @@ public class MainActivity extends Activity {
         p.addView(ui.group("中央SR车模区域"));
         LinearLayout r1 = toggle("胎压 / 胎温（P 档）", "", "停车界面车模四角分数显示", prefs.tpmsP,
                 new Setter() { @Override public void set(boolean v) { prefs.tpmsP = v; } });
-        swTpmsP = (PillSwitch) r1.getTag();
         LinearLayout r2 = toggle("胎压 / 胎温（D 档）", "", "行车界面车模四角分数显示", prefs.tpmsD,
                 new Setter() { @Override public void set(boolean v) { prefs.tpmsD = v; } });
-        swTpmsD = (PillSwitch) r2.getTag();
         p.addView(ui.pair(r1, r2));
 
         LinearLayout r3 = toggle("盲区提醒", "", "车辆盲区有车时，车模侧后方出现红色 C 型弧线", prefs.bsd,
@@ -744,8 +975,8 @@ public class MainActivity extends Activity {
                         + "开：车机 CarProperty，0.01 bar 精度（如 2.42，需要 adb 通道）",
                 prefs.tpmsHi,
                 new Setter() { @Override public void set(boolean v) { prefs.tpmsHi = v; } });
-        swTpmsHi = (PillSwitch) r6.getTag();
-        p.addView(ui.pair(r3, r6));
+        p.addView(r3);
+        p.addView(r6);
 
         // 底部中央区域：4 个数据槽位，最多勾选 4 项
         p.addView(ui.group("底部数据行（最多选 " + BOTTOM_MAX + " 项）"));
@@ -774,7 +1005,7 @@ public class MainActivity extends Activity {
 
         // 导航地图区域
         p.addView(ui.group("导航地图区域"));
-        LinearLayout n1 = toggle("导航信息", "测试版", "导航时地图卡片在车标两侧显示剩余里程/时间与到达时间；位置可左可右", prefs.nav,
+        LinearLayout n1 = toggle("导航信息", "测试版", "跟随原厂地图卡片的位置，显示剩余距离、时间和预计到达时间", prefs.nav,
                 new Setter() { @Override public void set(boolean v) { prefs.nav = v; } });
         swNav = (PillSwitch) n1.getTag();
         p.addView(ui.pair(n1, null));
@@ -787,7 +1018,6 @@ public class MainActivity extends Activity {
                         + "该 App 没装或没在后台运行时，这一块保持不显示。",
                 prefs.tl,
                 new Setter() { @Override public void set(boolean v) { prefs.tl = v; } });
-        swTl = (PillSwitch) t1.getTag();
         // 调试模拟：停车时也能把版式、颜色、读秒、相位切换全过一遍，不依赖真实路口数据
         LinearLayout t2 = toggle("模拟相位", "调试",
                 "不读真实日志，本地 30 秒循环：红 15s → 绿 12s → 黄 3s；前 20 秒双灯（左转+直行），后 10 秒单灯居中。\n"
@@ -795,7 +1025,8 @@ public class MainActivity extends Activity {
                 prefs.tlDemo,
                 new Setter() { @Override public void set(boolean v) { prefs.tlDemo = v; } });
         swTlDemo = (PillSwitch) t2.getTag();
-        p.addView(ui.pair(t1, t2));
+        p.addView(t1);
+        p.addView(t2);
         p.addView(ui.hint("只有能算出倒计时的相位才会画；转向箭头常没有读秒（数据源只给灯色），这类相位会被跳过。"));
         p.addView(ui.hint("当前不显示 = 车停着时数据源只回 cur=0（无相位）。打开「模拟相位」即可验证仪表端绘制是否正常。"));
 
@@ -823,10 +1054,9 @@ public class MainActivity extends Activity {
         LinearLayout ly = toggle("歌词", "", "显示当前歌词行（读取车机音乐 App 的 MediaSession，仅需通知使用权）",
                 prefs.lyric,
                 new Setter() { @Override public void set(boolean v) { prefs.lyric = v; } });
-        swLyric = (PillSwitch) ly.getTag();
         p.addView(ly);
 
-        p.addView(toggle("底部音乐卡", "推荐",
+        lyricModeRow=toggle("底部音乐卡", "推荐",
                 "歌词放在底部左/右音乐卡：歌名·歌手 + 三行歌词；没有 LRC 时显示「暂时没有歌词」。\n"
                         + "卡位严格跟原厂音乐卡侧；关掉回到旧版左上角可拖拽歌词块。",
                 prefs.lyricCard,
@@ -834,18 +1064,25 @@ public class MainActivity extends Activity {
                     prefs.lyricCard = v;
                     syncLyricSizeUi();
                     refreshLyricPosState();
-                } }));
+                } });p.addView(lyricModeRow);
 
-        p.addView(toggle("音乐卡默认左侧", "",
+        p.addView(ui.group("音乐卡兼容设置"));
+        p.addView(toggle("双音乐卡时优先左侧", "",
                 "只有两侧都选中原厂音乐卡、需要平局选择时才生效；其他情况严格跟原厂音乐卡侧。",
                 prefs.lyricLeft,
                 new Setter() { @Override public void set(boolean v) { prefs.lyricLeft = v; } }));
 
-        p.addView(toggle("歌词滚动", "",
+        p.addView(ui.group("歌词显示补充"));
+        lyricScrollRow=toggle("歌词滚动", "",
                 "歌词行前进时 220ms 上滑；当前行超宽时跑马灯。\n"
                         + "关掉恢复静态三行（歌名 + 当前行 + 下一行预览）。",
                 prefs.lyricScroll,
-                new Setter() { @Override public void set(boolean v) { prefs.lyricScroll = v; } }));
+                new Setter() { @Override public void set(boolean v) { prefs.lyricScroll = v; } });p.addView(lyricScrollRow);
+
+        lyricPauseRow=toggle("暂停时隐藏歌词", "", "音乐暂停或停止后隐藏歌词，关闭则保留最后一句。适用于两种布局。",
+                prefs.lyricHideOnPause,
+                new Setter() { @Override public void set(boolean v) { prefs.lyricHideOnPause = v; } });
+        p.addView(lyricPauseRow);
 
         // ---- 2. 一个“歌词大小”滑杆，按当前模式自动切到对应字段 ----
         p.addView(ui.group("歌词大小"));
@@ -892,37 +1129,29 @@ public class MainActivity extends Activity {
         p.addView(ui.group("旧版左上角歌词（关闭「底部音乐卡」后生效）"));
         p.addView(ui.hint("底部音乐卡模式下歌词固定在原厂音乐卡位；下面这些只影响旧版左上角歌词。"));
 
-        p.addView(toggle("歌词背景", "", "在旧版歌词块后面加一层底色卡片，颜色跟随车机播放条，昼夜自动切换", prefs.lyricBg,
+        LinearLayout lb = toggle("歌词显示在下方", "旧版",
+                "打开后歌词移到仪表底部中央，底部数据行让位。",
+                prefs.lyricBottom,
+                new Setter() { @Override public void set(boolean v) { prefs.lyricBottom = v; } });
+        p.addView(lb);
+        LinearLayout leftOptions=column();p.addView(leftOptions);legacyLayoutControls=leftOptions;
+
+        leftOptions.addView(toggle("歌词背景", "", "在旧版歌词块后面加一层底色卡片，颜色跟随车机播放条，昼夜自动切换", prefs.lyricBg,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.lyricBg = v;
                     prefs.save(MainActivity.this);
                     schedulePush(120, false);
                 } }));
 
-        p.addView(toggle("歌词居中排布", "", "旧版块内文字水平居中；关掉则左对齐", prefs.lyricCenter,
+        leftOptions.addView(toggle("歌词居中排布", "", "旧版块内文字水平居中；关掉则左对齐", prefs.lyricCenter,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.lyricCenter = v;
                     prefs.save(MainActivity.this);
                     schedulePush(120, false);
                 } }));
 
-        p.addView(toggle("暂停时隐藏歌词", "", "暂停或停止播放后旧版歌词整块不画；关掉则停在最后一句", prefs.lyricHideOnPause,
-                new Setter() { @Override public void set(boolean v) {
-                    prefs.lyricHideOnPause = v;
-                    prefs.save(MainActivity.this);
-                    schedulePush(120, false);
-                } }));
-
-        LinearLayout lb = toggle("歌词显示在下方", "旧版",
-                "只对旧版模式生效：打开后歌词移到仪表底部中央（原底部数据行的位置），显示两行歌词；"
-                        + "底部 4 项会自动让位。",
-                prefs.lyricBottom,
-                new Setter() { @Override public void set(boolean v) { prefs.lyricBottom = v; } });
-        swLyricBottom = (PillSwitch) lb.getTag();
-        p.addView(ui.pair(lb, null));
-
         // 锁定位置：调好之后，翻设置页时手指在画布上滑一下就会把歌词挪走，且当场推到仪表。
-        p.addView(toggle("锁定歌词位置", "", "锁定后无法在下方画布上拖动旧版歌词，防止翻页时误触；仪表显示不受影响", prefs.lyricLock,
+        leftOptions.addView(toggle("锁定歌词位置", "", "锁定后无法在下方画布上拖动旧版歌词，防止翻页时误触；仪表显示不受影响", prefs.lyricLock,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.lyricLock = v;
                     if (lyricMap != null) lyricMap.setLocked(v);
@@ -931,10 +1160,10 @@ public class MainActivity extends Activity {
                     toast(v ? "歌词位置已锁定，画布不可拖动" : "歌词位置已解锁，可以拖动");
                 } }));
 
-        p.addView(ui.hint("下面画布只调整旧版左上角歌词的位置；底部音乐卡位置固定，不需要拖动。"));
+        leftOptions.addView(ui.hint("下面画布只调整旧版左上角歌词的位置；底部音乐卡位置固定，不需要拖动。"));
         tvLyricPosState = ui.hint("");
         tvLyricPosState.setTextColor(ui.tagWarn);
-        p.addView(tvLyricPosState);
+        leftOptions.addView(tvLyricPosState);
 
         lyricMap = new LyricPositionMap(this);
         int[] ms = lyricMapSize();
@@ -942,7 +1171,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(mapW, mapH);
         mlp.topMargin = ui.dp(8);
         mlp.gravity = Gravity.CENTER_HORIZONTAL;
-        p.addView(lyricMap, mlp);
+        leftOptions.addView(lyricMap, mlp);
 
         lyricMap.setScale(prefs.lyricScale);
         lyricMap.setPos(prefs.lyricPosX, prefs.lyricPosY);
@@ -962,10 +1191,10 @@ public class MainActivity extends Activity {
         updateLyricPosLabel(prefs.lyricPosX, prefs.lyricPosY);
 
         tvLyricPos = ui.hint("");
-        p.addView(tvLyricPos);
+        leftOptions.addView(tvLyricPos);
 
-        p.addView(ui.sep());
-        p.addView(ui.buttonRow(
+        leftOptions.addView(ui.sep());
+        leftOptions.addView(ui.buttonRow(
                 btnLyricReset = ui.button("恢复默认位置/大小", false, new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         if (prefs.lyricLock) {
@@ -1012,9 +1241,9 @@ public class MainActivity extends Activity {
      * 右侧会被裁掉但触摸区还在，表现为「拖到右边看不见却还能拖」。
      */
     private int[] lyricMapSize() {
-        int sideW = ui.dp(176);
-        int availW = getResources().getDisplayMetrics().widthPixels - sideW - ui.dp(56);
-        int w = Math.min(ui.dp(1320), Math.max(ui.dp(480), (int) (availW * 0.98f)));
+        int sideW = wide ? ui.dp(368) + ui.dp(1) : 0;
+        int availW = getResources().getDisplayMetrics().widthPixels - sideW - ui.dp(52 + 2 * CarStyle.CARD_X);
+        int w = Math.min(ui.dp(1320), Math.max(ui.dp(120), (int) (availW * 0.98f)));
         return new int[]{w, (int) (w * 720f / 1920f)};
     }
 
@@ -1164,23 +1393,24 @@ public class MainActivity extends Activity {
                     schedulePush(120, false);
                 } }));
 
-        p.addView(toggle("8 种界面态轮播", "每 6 秒一换", "未连接 → 准备 → 充电中 → 完成 → 故障 → "
+        chargePreviewHint=ui.hint("开启充电页调试后，可选状态轮播和警示预览。");p.addView(chargePreviewHint);
+        chargeStateRow=toggle("8 种界面态轮播", "每 6 秒一换", "未连接 → 准备 → 充电中 → 完成 → 故障 → "
                 + "定时充电 → 电池加热 → 电池冷却，用来核对每个态的版面（需同时打开「充电页调试」）",
                 prefs.chargeStatePreview,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.chargeStatePreview = v;
                     prefs.save(MainActivity.this);
                     schedulePush(120, false);
-                } }));
+                } });p.addView(chargeStateRow);
 
-        p.addView(toggle("警示条预览", "轮播 16 条", "把原厂 16 条充电/电池警示每 4 秒轮换一条，"
+        chargeWarnRow=toggle("警示条预览", "轮播 16 条", "把原厂 16 条充电/电池警示每 4 秒轮换一条，"
                 + "用来核对每条文案的版式（需同时打开上面的「充电页调试」）",
                 prefs.chargeWarnPreview,
                 new Setter() { @Override public void set(boolean v) {
                     prefs.chargeWarnPreview = v;
                     prefs.save(MainActivity.this);
                     schedulePush(120, false);
-                } }));
+                } });p.addView(chargeWarnRow);
 
         p.addView(ui.sep());
         p.addView(ui.group("播放器"));
@@ -1195,7 +1425,7 @@ public class MainActivity extends Activity {
                 ui.button("上传资源", true, new View.OnClickListener() {
                     @Override public void onClick(View v) { pushVideoRes(); }
                 }),
-                ui.button("还原", false, new View.OnClickListener() {
+                ui.button("移除本地动画", false, new View.OnClickListener() {
                     @Override public void onClick(View v) { restoreVideoRes(); }
                 })
         ));
@@ -1281,7 +1511,7 @@ public class MainActivity extends Activity {
                 + "5. 固件升级后可能失效或表现异常，需等待适配。\n"
                 + "6. 本功能为非官方功能，与车辆厂商无关，因使用产生的任何直接或间接后果由使用者自行承担。\n\n"
                 + "点「我已了解并开启」表示您已阅读并同意以上全部内容。";
-        new AlertDialog.Builder(this)
+        ui.dialog()
                 .setTitle("充电界面（测试版）")
                 .setMessage(msg)
                 .setPositiveButton("我已了解并开启", new DialogInterface.OnClickListener() {
@@ -1703,8 +1933,8 @@ public class MainActivity extends Activity {
     /** 还原充电动画包：先确认再删仪表上的播放器与帧包（可逆，重新上传即可恢复） */
     private void restoreVideoRes() {
         if (tvChgAnim == null) return;
-        new AlertDialog.Builder(this)
-                .setTitle("还原充电动画包")
+        ui.dialog()
+                .setTitle("移除本地动画？")
                 .setMessage("将从仪表删除本地播放器和帧包（p7videoplay / charge.pack）。\n\n"
                         + "· 仪表会在 1 秒内退出视频模式、停掉播放器\n"
                         + "· 之后充电时不再本地播动画；若上面「充电界面」开关仍开着，"
@@ -1712,7 +1942,7 @@ public class MainActivity extends Activity {
                         + "· 想完全回到原厂充电界面，把「充电界面」开关一起关掉\n"
                         + "· 想恢复本地动画，点「上传资源」重新推回即可（约 6MB）\n\n"
                         + "助手的其他功能不受影响。")
-                .setPositiveButton("还原", new DialogInterface.OnClickListener() {
+                .setPositiveButton("确认移除", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) { doRestoreVideoRes(); }
                 })
                 .setNegativeButton("取消", null)
@@ -1721,16 +1951,16 @@ public class MainActivity extends Activity {
 
     private void doRestoreVideoRes() {
         if (tvChgAnim == null) return;
-        tvChgAnim.setText("正在还原…");
+        tvChgAnim.setText("正在移除本地动画…");
         new Thread(new Runnable() {
             @Override public void run() {
                 String r;
                 try {
                     int n = deploy.restoreChargeVideo();
-                    r = n > 0 ? "✅ 已还原：删除 " + n + " 个文件，仪表已退出视频模式"
-                              : "ℹ️ 仪表上本来就没有动画包，无需还原";
+                    r = n > 0 ? "已移除本地动画：删除 " + n + " 个文件，仪表已退出视频模式"
+                              : "ℹ️ 仪表上本来就没有动画包，无需移除";
                 } catch (Throwable t) {
-                    r = "❌ 还原失败：" + t.getMessage();
+                    r = "移除失败：" + t.getMessage();
                 }
                 final String out = r;
                 runOnUiThread(new Runnable() {
@@ -1748,7 +1978,6 @@ public class MainActivity extends Activity {
         p.addView(ui.group("实验功能"));
         LinearLayout dbg = toggle("盲区调试", "", "盲区 C 型弧线恒显示（忽略真实盲区信号），仅用于观察显示效果", prefs.debug,
                 new Setter() { @Override public void set(boolean v) { prefs.debug = v; } });
-        swDebug = (PillSwitch) dbg.getTag();
         LinearLayout perf = toggle("硬件性能显示", "", "仪表上叠加实时帧率/绘制耗时/CPU/内存/温度（与盲区调试窗同款式，位置在其下方）",
                 prefs.perfDebug,
                 new Setter() { @Override public void set(boolean v) { prefs.perfDebug = v; } });
@@ -1835,7 +2064,7 @@ public class MainActivity extends Activity {
         btnDayNight = ui.button(dayNightLabel(), false, new View.OnClickListener() {
             @Override public void onClick(View v) { cycleDayNight(); }
         });
-        dn.addView(btnDayNight, new LinearLayout.LayoutParams(ui.dp(150), ui.dp(44)));
+        dn.addView(btnDayNight, new LinearLayout.LayoutParams(ui.dp(150), ui.dp(CarStyle.TARGET)));
         p.addView(dn);
         p.addView(ui.hint("自动 = 跟随车机深色模式；车机不在线时按本地时间 6:00–18:00 判断"));
 
@@ -1884,9 +2113,6 @@ public class MainActivity extends Activity {
         p.addView(ui.buttonRow(
                 ui.button("刷新状态", false, new View.OnClickListener() {
                     @Override public void onClick(View v) { refreshStatus(true); }
-                }),
-                ui.button("校验部署", false, new View.OnClickListener() {
-                    @Override public void onClick(View v) { verifyDeploy(); }
                 })));
 
         p.addView(ui.sep());
@@ -1994,21 +2220,15 @@ public class MainActivity extends Activity {
             @Override public void onChanged(PillSwitch sw, boolean checked) {
                 if (syncing) return;
                 setter.set(checked);
+                refreshConditionalOptions();
                 prefs.save(MainActivity.this);
                 schedulePush(700, false);
             }
         });
     }
 
-    /** 把底部中央区域四个开关同步到 prefs 的当前值（不触发 onChanged 回调） */
-    private void syncTripSwitches() {
-        boolean old = syncing;
-        syncing = true;
-        if (swTripDist != null) swTripDist.setCheckedSilently(prefs.tripDist);
-        if (swTripTime != null) swTripTime.setCheckedSilently(prefs.tripTime);
-        if (swTripSpeed != null) swTripSpeed.setCheckedSilently(prefs.tripSpeed);
-        if (swTripKwh != null) swTripKwh.setCheckedSilently(prefs.tripKwh);
-        syncing = old;
+    private void setVisible(View v,boolean show) {
+        if(v!=null)v.setVisibility(show?View.VISIBLE:View.GONE);
     }
 
     /**
@@ -2091,13 +2311,46 @@ public class MainActivity extends Activity {
         syncing = old;
     }
 
-    /** 反向联动：用户手动打开任一行程开关时，让底部歌词自动退出，保持二选一 */
-    private void onTripSwitch(boolean on) {
-        if (!on || !prefs.lyricBottom) return;
-        prefs.lyricBottom = false;
-        tripBackup = -1;
-        silentSet(swLyricBottom, false);
-        toast("行程行已重新启用，歌词回到左上");
+    private void refreshConditionalOptions(){
+        boolean lyrics=prefs.lyric, card=prefs.lyricCard, classic=lyrics&&!card;
+        setVisible(lyricModeRow,lyrics);
+        setVisible(lyricPauseRow,lyrics);
+        setVisible(lyricScrollRow,lyrics&&card);
+        setVisible(lyricSizeCard,lyrics&&(card||!prefs.lyricBottom));
+        // Older configurations can retain lyricBottom while the OEM music card is active.
+        // The instrument still reserves the middle slot then, so keep a way to turn it off.
+        boolean occupied=lyrics&&prefs.lyricBottom;
+        setVisible(bottomOccupiedHint,occupied);
+        setVisible(legacyEntry,classic||occupied);
+        setVisible(legacyTip,!classic);
+        if(legacyTip instanceof TextView)((TextView)legacyTip).setText(occupied&&card
+                ?"旧版底部歌词仍占用底部数据行，可在这里关闭。其他旧版选项不影响当前音乐卡。"
+                :"请先开启歌词并关闭「底部音乐卡」，再设置旧版布局。");
+        setVisible(legacyOptionsCard,classic||occupied);
+        setVisible(legacyLayoutControls,classic&&!prefs.lyricBottom);
+        setVisible(musicTieCard,lyrics&&card);
+        setVisible(chargePreviewHint,!prefs.chargeDebug);
+        setVisible(chargeStateRow,prefs.chargeDebug);
+        setVisible(chargeWarnRow,prefs.chargeDebug);
+        setVisible(trafficDemoCard,prefs.tl);
+        setVisible(trafficDemoHint,!prefs.tl);
+    }
+
+    private void updateCornerMode(){
+        int current=prefs.volt?1:prefs.cabin?2:0;
+        for(int i=0;i<cornerModeButtons.length;i++){
+            TextView v=cornerModeButtons[i];
+            v.setSelected(current==i);
+            v.setTextColor(current==i?ui.tagGreen:ui.textTitle);
+            v.setBackground(current==i?ui.round(ui.style.selected,12):null);
+        }
+    }
+    private void setCornerMode(int mode){
+        prefs.volt=mode==1;
+        prefs.cabin=mode==2;
+        prefs.save(this);
+        updateCornerMode();
+        schedulePush(700,false);
     }
 
     private boolean bottomSelected(String id) {
@@ -2214,18 +2467,9 @@ public class MainActivity extends Activity {
         prefs.master = on;
         prefs.save(this);
         if (swMaster != null) swMaster.setCheckedSilently(on);
-        syncProjectButtons();
         schedulePush(120, true);
         toast(on ? "已开始投放" : "已停止投放");
         if (on && prefs.bridge) PushService.start(this);
-    }
-
-    private void syncProjectButtons() {
-        if (btnStart == null) return;
-        btnStart.setBackground(ui.round(prefs.master ? ui.btnGreen : ui.btnDark, 12));
-        btnStart.setTextColor(prefs.master ? ui.btnPriText : ui.btnDarkText);
-        btnStop.setBackground(ui.round(prefs.master ? ui.btnDark : ui.btnGreen, 12));
-        btnStop.setTextColor(prefs.master ? ui.btnDarkText : ui.btnPriText);
     }
 
     private void schedulePush(int delayMs, final boolean loud) {
@@ -2394,7 +2638,7 @@ public class MainActivity extends Activity {
                 + (diag == null || diag.length() == 0 ? "" : "自动收尾诊断（直连 + shell 中继都试过）：\n" + diag)
                 + "\n校验页会显示 status.json / boot.log 两项，齐全且仪表盘出现实时数据才算真跑起来。\n"
                 + "之后开关、升级都在本 App 里点，不用再进 shell。";
-        new AlertDialog.Builder(this)
+        ui.dialog()
                 .setTitle("文件已上传，还差最后一步")
                 .setMessage(msg)
                 .setPositiveButton("复制这条命令", new DialogInterface.OnClickListener() {
@@ -2480,78 +2724,14 @@ public class MainActivity extends Activity {
         });
     }
 
-    /** 卸载前的二次确认：不可逆操作，必须让用户看清后果再点 */
-    private void confirmUninstall() {
-        new AlertDialog.Builder(this)
-                .setTitle("卸载并还原仪表？")
-                .setMessage("会依次做四件事：\n"
-                        + "1. 停掉车机侧盲区探针，避免边卸边推\n"
-                        + "2. 停止仪表端程序（胎压 / 歌词 / 盲区 / 行程立刻消失）\n"
-                        + "3. 移除开机自启，仪表重启后不会再拉起\n"
-                        + "4. 删除仪表 /data/p7assist（含二进制、字体、日志）\n\n"
-                        + "仪表会立刻回到原厂显示，原厂功能完全不受影响。\n"
-                        + "此操作不可撤销，想恢复需要重新点「一键部署」。")
-                .setPositiveButton("确认卸载", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { doUninstall(); }
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void doUninstall() {
-        toast("正在卸载并还原仪表…");
-        new Thread(new Runnable() {
-            @Override public void run() {
-                // 1) 先关车机侧：数据桥开关 + 常驻探针，避免卸载过程中还在推数据
-                prefs.bridge = false;
-                prefs.master = false;
-                prefs.save(MainActivity.this);
-                LocalAdb.stopProbes(MainActivity.this);
-                // 2) 仪表端：杀看门狗 → 杀 daemon → 移除自启 → 删目录
-                StringBuilder diag = new StringBuilder();
-                boolean ok = false;
-                try {
-                    ok = deploy.uninstall(diag);
-                } catch (Throwable t) {
-                    diag.append("异常: ").append(t).append("\n");
-                }
-                final boolean fok = ok;
-                final String fdiag = diag.toString();
-                main.post(new Runnable() {
-                    @Override public void run() {
-                        if (swBridge != null) swBridge.setCheckedSilently(false);
-                        if (swMaster != null) swMaster.setCheckedSilently(false);
-                        if (fok) {
-                            tvDeploy.setText("● 已卸载\n"
-                                    + "仪表已还原为出厂显示，原厂功能不受影响。\n"
-                                    + "想恢复请点「一键部署」。");
-                            toast("已还原仪表");
-                        } else {
-                            tvDeploy.setText("○ 卸载未完成\n" + fdiag);
-                            toast("卸载未完成，请看下方提示");
-                        }
-                    }
-                });
-            }
-        }).start();
-    }
-
-    /**
-     * 彻底清理的确认框。比「卸载」多写清楚两件事：会动仪表根分区上的 rc.local，
-     * 以及会删车机上的实验文件和测试包——这两条不可撤销，必须让用户先看到。
-     */
+    /** 仅在确认后清理仪表端，车机文件不在本入口的范围内。 */
     private void confirmFullCleanup() {
-        new AlertDialog.Builder(this)
-                .setTitle("彻底清理？")
-                .setMessage("会依次做六件事：\n"
-                        + "1. 停数据桥与盲区探针，避免清理时还在推数据\n"
-                        + "2. 优雅停仪表端程序，并校验前景层已清空\n"
-                        + "3. 原子删除仪表 /data/p7assist（二进制 / 字体 / 日志 / 视频包）\n"
-                        + "4. 用原厂备份还原 rc.local（无备份时剔除自启行），清掉累积的 rc.local.bak.*\n"
-                        + "5. 清仪表 /data 上的清理残留\n"
-                        + "6. 清车机 /data/local/tmp 实验文件；Download 里本项目测试包只留最新一个回滚包\n\n"
-                        + "仪表会回到出厂显示，ECU 自身的仪表界面不受影响。\n"
-                        + "此操作不可撤销，要恢复得重新点「一键部署」。")
+        ui.dialog()
+                .setTitle("彻底清理仪表程序？")
+                .setMessage("将停止数据桥与探针，停止仪表助手并清空助手的显示层。\n\n"
+                        + "会删除仪表端助手程序、配置、日志和动画资源，并处理仪表开机自启。恢复原厂启动配置可能移除其他工具写入的自启项。\n\n"
+                        + "不会卸载车机 App，也不会删除车机下载目录或临时文件。\n\n"
+                        + "仪表端助手文件删后不可撤销；要重新使用，请重新部署。")
                 .setPositiveButton("确认清理", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) { doFullCleanup(); }
                 })
@@ -2565,7 +2745,9 @@ public class MainActivity extends Activity {
             return;
         }
         cleaning = true;
-        toast("正在彻底清理，约 10–30 秒…");
+        toast("正在清理仪表程序…");
+        tvCleanup.setVisibility(View.VISIBLE);
+        tvCleanup.setText("正在清理仪表程序，请稍候。");
         new Thread(new Runnable() {
             @Override public void run() {
                 prefs.bridge = false;
@@ -2575,12 +2757,11 @@ public class MainActivity extends Activity {
                 StringBuilder diag = new StringBuilder();
                 boolean ok = false;
                 try {
-                    ok = deploy.fullCleanup(diag);
+                    ok = deploy.cleanupInstrumentOnly(diag);
                 } catch (Throwable t) {
                     diag.append("异常: ").append(t).append("\n");
                 }
                 final boolean fok = ok;
-                final boolean hostOk = deploy.lastHostCleanOk;
                 final String fdiag = diag.toString();
                 main.post(new Runnable() {
                     @Override public void run() {
@@ -2592,14 +2773,11 @@ public class MainActivity extends Activity {
                         if (!fok) {
                             head = "○ 清理未完全成功\n";
                             tip = "清理未完全成功，请看下方清单";
-                        } else if (!hostOk) {
-                            head = "● 仪表已清理（车机侧未完成）\n";
-                            tip = "仪表已清理，车机侧未完成，请看下方清单";
                         } else {
-                            head = "● 已彻底清理\n";
-                            tip = "已彻底清理";
+                            head = "● 仪表程序已清理\n";
+                            tip = "仪表程序已清理";
                         }
-                        tvDeploy.setText(head + fdiag);
+                        tvCleanup.setText(head + fdiag);
                         toast(tip);
                     }
                 });
@@ -2728,7 +2906,6 @@ public class MainActivity extends Activity {
         // master 是车机端本地开关，enabled 是它推送过去的镜像；回写会引入竞态——
         // 用户刚点开开关、推送尚未完成时切页刷新，读到旧 enabled=false 就把开关又覆盖成"关"，
         // 造成"功能生效了但按钮显示关"的 bug。状态栏的「投放 开/关」文本已独立反映真实状态。
-        syncProjectButtons();
     }
 
     private String navAge(long ms) {
@@ -2820,6 +2997,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if(navIndicator!=null)navIndicator.animate().cancel();
+        if(ui!=null && ui.activeDialog!=null)ui.activeDialog.dismiss();
+        if(deckRoot!=null)deckRoot.animate().cancel();
+        for(View page:deckPages.values())page.animate().cancel();
         super.onDestroy();
         // recreate() 换昼夜配色时，旧实例的循环任务必须停掉：
         // 否则 refreshAdbAuth / 连接自检还挂在旧对象上继续跑。
