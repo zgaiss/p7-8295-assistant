@@ -78,7 +78,8 @@ public class MainActivity extends Activity {
 
     /** 对齐原版：强制 density=192dpi（density 1.2）。
      *  车机中控屏 2400×1200 物理像素 -> 逻辑 2000×1000 dp，
-     *  让布局物理尺寸与原版 App 完全一致，不受系统 dpi 配置影响。 */
+     *  让布局物理尺寸与原版 App 完全一致，不受系统 dpi 配置影响。
+     *  实测这台车机的 car window 会覆盖 density，真正放大字号走 {@link Ui#FS}。 */
     @Override
     protected void attachBaseContext(Context context) {
         try {

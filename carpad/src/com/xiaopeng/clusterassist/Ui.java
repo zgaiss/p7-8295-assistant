@@ -13,7 +13,7 @@ import android.widget.TextView;
 /** Shared native settings UI with semantic day/night tokens. */
 public class Ui {
     // 大屏设置使用正常 dp；行高、按钮触控面积单独控制。
-    public static final float FS = 1.0f;
+    public static final float FS = 1.5f;    // 全局字号 +50%（实车 2400×1200 上 1.0/1.25 都偏小）
     public static final float SCALE = 1.0f;
 
     public final Context c;
