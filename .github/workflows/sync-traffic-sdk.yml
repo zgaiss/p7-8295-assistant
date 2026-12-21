@@ -1,0 +1,68 @@
+name: Sync main to traffic SDK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: sync-traffic-sdk
+  cancel-in-progress: false
+
+jobs:
+  open-sync-pr:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Open a sync PR if main has new commits
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          base="edition/traffic-sdk"
+          head="main"
+
+          open_pr() {
+            gh api --method GET "repos/$repo/pulls" \
+              -f state=open -f base="$base" -f head="${repo%%/*}:$head" \
+              --jq '.[0].html_url // empty'
+          }
+
+          existing="$(open_pr)"
+          if [[ -n "$existing" ]]; then
+            echo "Sync PR already open: $existing"
+            exit 0
+          fi
+
+          ahead="$(gh api "repos/$repo/compare/edition%2Ftraffic-sdk...main" --jq '.ahead_by')"
+          if [[ ! "$ahead" =~ ^[0-9]+$ ]]; then
+            echo "::error::GitHub did not return a valid ahead_by count."
+            exit 1
+          fi
+          if [[ "$ahead" == "0" ]]; then
+            echo "The SDK branch already contains all commits from main."
+            exit 0
+          fi
+
+          if url="$(gh api --method POST "repos/$repo/pulls" \
+            -f base="$base" -f head="$head" \
+            -f title='同步 main 到红绿灯 SDK 分支' \
+            -f body='自动同步公共改动。请检查 SDK 回归与合并冲突，通过后使用 Create a merge commit 合并，以保留 main 的提交历史。不要反向合并 SDK 分支。' \
+            --jq '.html_url')"; then
+            echo "Created sync PR: $url"
+          else
+            existing="$(open_pr)"
+            if [[ -n "$existing" ]]; then
+              echo "Sync PR created concurrently: $existing"
+              exit 0
+            fi
+            echo "::error::Could not open the sync PR. Check the GitHub API error and Actions pull request permissions."
+            exit 1
+          fi
