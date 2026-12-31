@@ -424,6 +424,7 @@ public class MainActivity extends Activity {
         LinearLayout displayCard=card();
         navRow(displayCard,"胎压 / 胎温",null,6);
         navRow(displayCard,"底部信息",null,7);
+        navRow(displayCard,"更多显示","电压温度、功率条、动态续航与海拔",23);
         navRow(displayCard,"显示细调","位置、配色及低频显示",11);
         switchRow(displayCard,"盲区辅助显示",swBsd);
         displayRoot.addView(displayCard);space(displayRoot,12);displayRoot.addView(captureCard());
@@ -497,9 +498,16 @@ public class MainActivity extends Activity {
         LinearLayout raw=sectionPage(16,"充电数据自检","查看已有充电状态与原始数据。");
         group(raw,"自检",charge,"充电数据自检");remainder(raw,charge);
 
+        LinearLayout more=sectionPage(23,"更多显示","电压与温度、瞬时功率条、动态续航、电池损耗与海拔。");
+        group(more,"电压与温度",display,"左下角区域（行车模式右侧）");
+        group(more,"瞬时功率条",display,"瞬时功率条");
+        group(more,"动态续航",display,"动态续航");
+        group(more,"电池损耗（SOH）",display,"电池损耗（SOH）");
+        group(more,"海拔高度仪",display,"海拔高度仪");
+
         LinearLayout layout=sectionPage(11,"显示细调","仪表叠加层配置与车机设置主题独立。");
         group(layout,"仪表日夜配色",debug,"日夜配色");group(layout,"车模动画",debug,"缩放设置");
-        group(layout,"位置与比例",debug,"位置微调");group(layout,"电压与温度",display,"左下角区域（行车模式右侧）");
+        group(layout,"位置与比例",debug,"位置微调");
         java.util.ArrayList<View> trafficRows=display.remove("红绿灯（路口读秒）");
         java.util.ArrayList<View> trafficDemo=new java.util.ArrayList<>();
         if(trafficRows!=null && swTlDemo.getParent() instanceof View) {
@@ -574,7 +582,7 @@ public class MainActivity extends Activity {
 
     private int parentPage(int i) {
         switch(i) {
-            case 6: case 7: case 11: return 20;            // 显示
+            case 6: case 7: case 11: case 23: return 20;   // 显示
             case 4: case 8: return 21;                     // 导航与音乐
             case 0: case 10: case 12: case 13: case 17: case 3: return 22; // 系统
             case 14: case 15: case 16: return 5;           // 充电
@@ -593,7 +601,7 @@ public class MainActivity extends Activity {
         int tab;
         if(i==5||i==14||i==15||i==16)tab=3;                       // 充电
         else if(i==21||i==4||i==8)tab=2;                          // 导航与音乐
-        else if(i==20||i==6||i==7||i==11)tab=1;                   // 显示
+        else if(i==20||i==6||i==7||i==11||i==23)tab=1;            // 显示
         else if(i==22||i==0||i==10||i==12||i==13||i==17||i==3)tab=4; // 系统
         else tab=0;                                               // 概览
         int oldTab=selectedTab;selectedTab=tab;
