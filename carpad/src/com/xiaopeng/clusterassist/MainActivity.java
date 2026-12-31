@@ -228,10 +228,13 @@ public class MainActivity extends Activity {
         line.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ selectPage(page); }});line.setFocusable(true);
         box.addView(line);rule(box);
     }
-    private void switchRow(LinearLayout box,String title,PillSwitch sw) {
+    private void switchRow(LinearLayout box,String title,PillSwitch sw) { switchRow(box,title,null,sw); }
+    private void switchRow(LinearLayout box,String title,String note,PillSwitch sw) {
         moveOut(sw);sw.setContentDescription(title);
         LinearLayout line=horizontal();line.setMinimumHeight(d(CarStyle.BUTTON));line.setPadding(0,d(5),0,d(5));
-        weight(line,txt(title,18,ui.textTitle),1);line.addView(sw,new LinearLayout.LayoutParams(d(54),d(CarStyle.TARGET)));
+        LinearLayout text=column();text.addView(txt(title,18,ui.textTitle));
+        if(note!=null)text.addView(txt(note,14,ui.textSub));
+        weight(line,text,1);line.addView(sw,new LinearLayout.LayoutParams(d(54),d(CarStyle.TARGET)));
         box.addView(line);rule(box);
     }
     private void moveOut(View v) { if(v.getParent() instanceof ViewGroup)((ViewGroup)v.getParent()).removeView(v); }
@@ -436,16 +439,16 @@ public class MainActivity extends Activity {
 
         LinearLayout displayRoot=sectionPage(20,"显示","仪表画什么：内容、布局与灯光。");
         LinearLayout displayCard=card();
-        navRow(displayCard,"胎压 / 胎温",null,6);
-        navRow(displayCard,"底部信息",null,7);
+        navRow(displayCard,"胎压 / 胎温","驻车、行车分别设置与数据源",6);
+        navRow(displayCard,"底部信息","底部数据行的显示项与顺序",7);
         navRow(displayCard,"更多显示","电压温度、功率条、动态续航与海拔",23);
         navRow(displayCard,"显示细调","位置、配色及低频显示",11);
-        switchRow(displayCard,"盲区辅助显示",swBsd);
+        switchRow(displayCard,"盲区辅助显示","两侧盲区弧线是否显示",swBsd);
         displayRoot.addView(displayCard);space(displayRoot,12);displayRoot.addView(captureCard());
 
         LinearLayout contentRoot=sectionPage(21,"导航与音乐","导航开关、歌词与音乐卡。");
         LinearLayout contentCard=card();
-        switchRow(contentCard,"导航信息",swNav);
+        switchRow(contentCard,"导航信息","导航卡片显示与地图区域",swNav);
         navRow(contentCard,"音乐与歌词","歌词、字号与样式",4);
         navRow(contentCard,"旧版歌词布局","关闭底部音乐卡后生效",8);
         contentRoot.addView(contentCard);space(contentRoot,12);
