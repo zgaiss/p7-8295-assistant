@@ -191,6 +191,18 @@ func (p *popupDetector) syncSignal(v any) {
 	}
 }
 
+// cardSwitchBusy 原厂切卡流程进行中（切卡菜单开着 / 刚按切卡键的窗口）。
+// 地图整块重绘在此期间让出原厂画面：菜单开着时 persist.hmi.* 还是旧值（地图 0），
+// 光看属性会一直盖着原厂菜单，看着就是「切卡避让不行」。
+func (p *popupDetector) cardSwitchBusy(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.menuL != 0 || p.menuR != 0 {
+		return true
+	}
+	return p.window(&p.cardLAt, now, popupCardWindow) || p.window(&p.cardRAt, now, popupCardWindow)
+}
+
 // pollOK / pollFail 由 D-Bus 轮询线程调用。
 func (p *popupDetector) pollOK(now time.Time) {
 	p.mu.Lock()

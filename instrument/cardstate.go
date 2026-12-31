@@ -141,6 +141,15 @@ func cardYield(nowMs int64) bool {
 	return t > 0 && nowMs-t >= 0 && nowMs-t < mapCardYieldMs
 }
 
+// cardBusyNow 主循环每轮写入：原厂切卡菜单开着/刚按切卡键（popupDetector.cardSwitchBusy）。
+// paintFrame 画直通 UI 时用 cardBusy() 统一判断是否让出。
+var cardBusyNow atomic.Bool
+
+// cardBusy 是否要让出原厂画面：切卡事件窗口 或 原厂切卡菜单/按键窗口。
+func cardBusy() bool {
+	return cardBusyNow.Load() || cardYield(time.Now().UnixMilli())
+}
+
 // parseCardValue 解析 getprop 的单行输出。只接受 0..5；空值/异常/越界都算未知。
 func parseCardValue(s string) (int, bool) {
 	v, err := strconv.Atoi(strings.TrimSpace(s))

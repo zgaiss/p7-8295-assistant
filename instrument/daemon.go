@@ -1105,8 +1105,15 @@ func daemonMain() {
 		// ---- 地图卡片整块重绘：右侧整块（顶到顶、底到底、右到边） ----
 		// 新帧或刚开启：把 565 地图底整块写进 fb1（blitMapBase），随后把画布上的
 		// UI 叠回地图区；停止/关闭：清掉标记，blit 透明字节写 0 透出原厂画面。
+		// 原厂切卡流程（菜单开着/刚按切卡键）也要计入避让：菜单期 persist.hmi.* 还是旧值，
+		// 只看属性会把地图一直盖在原厂菜单上。
+		if b.pop != nil {
+			cardBusyNow.Store(b.pop.cardSwitchBusy(now))
+		} else {
+			cardBusyNow.Store(false)
+		}
 		mapOn := !hidden && !chargeFull && mapRedrawWanted(cfg2, s) && ecMapLatest() != nil &&
-			!cardYield(now.UnixMilli()) // 切卡后短时间让出原厂画面，等新卡落定
+			!cardBusy() // 切卡中/切卡后短时间让出原厂画面，等新卡落定
 		mapRefreshed := false
 		if mapOn {
 			fr := ecMapLatest()
