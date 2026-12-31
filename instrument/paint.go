@@ -428,7 +428,7 @@ func bottomValue(s snapshot, id string, cfg Config) (label, val, unit string, ok
 	case "dynRange":
 		// 动态续航：与原厂续航上方那块同源计算，样式沿用底部槽位
 		if km, ok := calcDynRange(s, cfg); ok {
-			return "动态", fmt.Sprintf("%.0f", km), "km", true
+			return "动态", fmt.Sprintf("%.0f", dynDisplayKm(km)), "km", true
 		}
 		return "动态", "--", "km", false
 	}

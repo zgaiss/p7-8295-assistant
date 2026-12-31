@@ -3,7 +3,29 @@ package main
 import (
 	"fmt"
 	"image/color"
+	"math"
 )
+
+// 动态续航显示防抖：计算值落在整数边界附近（如 73.5）时，输入微小变化会让
+// 显示在 73/74 两个数之间来回反复跳。这里做滞回：原始值偏离当前显示值
+// 不足 0.85km 就保持上一次显示，超过才切换。
+var (
+	dynShownKm  float64
+	dynShownSet bool
+)
+
+func dynDisplayKm(km float64) float64 {
+	rounded := math.Floor(km + 0.5)
+	if !dynShownSet {
+		dynShownSet = true
+		dynShownKm = rounded
+		return rounded
+	}
+	if math.Abs(km-dynShownKm) >= 0.85 {
+		dynShownKm = rounded
+	}
+	return dynShownKm
+}
 
 // 原厂底部栏实测（1920×720，白天/夜间两张截图分别逐像素量过）：
 //   标签底  只包住 "WLTP" 四个字母（不是整行）
@@ -39,6 +61,7 @@ func paintDynRange(cv *canvas, s snapshot, cfg Config, night bool) {
 	if !ok {
 		return
 	}
+	km = dynDisplayKm(km)
 	dx := 0.0
 	if cfg.Features.DynPos24 {
 		dx = 70 // 24 小时制：原厂 WLTP 整块右移 70px，我们跟着走

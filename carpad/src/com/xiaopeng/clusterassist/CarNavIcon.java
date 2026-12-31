@@ -20,9 +20,6 @@ final class CarNavIcon extends View {
             c.drawArc(4,5,24,25,162,216,false,p);
             c.drawLine(14,15,19,10,p); p.setStyle(Paint.Style.FILL);c.drawCircle(14,15,1.7f,p);
             c.drawLine(9,22,19,22,p);
-        }else if(kind==1){
-            path.moveTo(16,3);path.lineTo(7,15);path.lineTo(13,15);path.lineTo(12,25);
-            path.lineTo(22,12);path.lineTo(15,12);path.close();c.drawPath(path,p);
         }else{
             c.drawLine(5,7,23,7,p);c.drawLine(5,14,23,14,p);c.drawLine(5,21,23,21,p);
         }

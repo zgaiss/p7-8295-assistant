@@ -230,7 +230,7 @@ public class MainActivity extends Activity {
     }
     private void switchRow(LinearLayout box,String title,PillSwitch sw) {
         moveOut(sw);sw.setContentDescription(title);
-        LinearLayout line=horizontal();line.setMinimumHeight(d(CarStyle.BUTTON));
+        LinearLayout line=horizontal();line.setMinimumHeight(d(CarStyle.BUTTON));line.setPadding(0,d(5),0,d(5));
         weight(line,txt(title,18,ui.textTitle),1);line.addView(sw,new LinearLayout.LayoutParams(d(54),d(CarStyle.TARGET)));
         box.addView(line);rule(box);
     }
