@@ -517,6 +517,7 @@ func daemonMain() {
 	go collectFast(c, b, stopc)
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
+	go ecMapLoop() // 原厂地图帧源（ECluster 环形缓冲），地图整块重绘用
 	go watchPopup(c, b, stopc)
 	go watchCards(b, lg, stopc)
 	go collectChargeLoop(c, b, stopc)
@@ -606,6 +607,8 @@ func daemonMain() {
 	cv := newCanvas()
 	var prev rect
 	first := true
+	mapBaseOn := false
+	var mapBaseSeq uint64
 	screenOn := screenOnInit
 	tAnim := -1.0
 	lastT := time.Now()
@@ -980,6 +983,10 @@ func daemonMain() {
 		// 视频模式：动画和文字都由播放器那侧合成，本进程这一轮完全不碰 fb1
 		if videoMode {
 			drawn = drawnState{} // 没画任何浮动卡，别让 status 报上一帧的旧值
+			if mapBaseOn { // 播放器整屏接管：地图底图状态退出，退出视频模式后重铺
+				mapBaseOn = false
+				fb.setMapBase(rect{}, nil)
+			}
 			// ⑦ 缩放动画时钟即便在视频模式也要推进（Issue #7）：
 			// tAnim 供文字层 overlay 的警示条轮播使用；原实现把它放在本 continue
 			// 之后，导致播放期间 tAnim 冻结、警示条不转。这里单独推进它。
@@ -997,6 +1004,10 @@ func daemonMain() {
 		// 充电中 / 全局关闭：都不画，保持原厂画面
 		if !cfg2.Enabled || hold {
 			drawn = drawnState{}
+			if mapBaseOn { // 关层/充电让出：清掉地图底图状态，恢复时按新帧重铺
+				mapBaseOn = false
+				fb.setMapBase(rect{}, nil)
+			}
 			continue
 		}
 
@@ -1089,9 +1100,37 @@ func daemonMain() {
 		nd := cv.dirty.clamp()
 		tD2 := time.Now()
 
-		needBlit := !first && (!prev.empty() || !nd.empty())
+		// ---- 地图卡片整块重绘：右侧整块（顶到顶、底到底、右到边） ----
+		// 新帧或刚开启：把 565 地图底整块写进 fb1（blitMapBase），随后把画布上的
+		// UI 叠回地图区；停止/关闭：清掉标记，blit 透明字节写 0 透出原厂画面。
+		mapFeatherProbe(fb.bg) // 地图左缘羽化底色（跟随原厂背景昼夜）
+		mapOn := !hidden && !chargeFull && mapRedrawWanted(cfg2, s) && ecMapLatest() != nil &&
+			!cardYield(now.UnixMilli()) // 切卡后短时间让出原厂画面，等新卡落定
+		mapRefreshed := false
+		if mapOn {
+			fr := ecMapLatest()
+			if !mapBaseOn || fr.seq != mapBaseSeq || first {
+				mapBaseOn = true
+				mapBaseSeq = fr.seq
+				fb.setMapBase(mapDstRect(), fr.pix)
+				// 不能先 blitMapBase 铺底再叠 UI：两步之间屏幕会闪一帧「只有地图」，
+				// 其余数据看着在闪（2027-01-01 实车反馈）。整块交给下面那一次 blit：
+				// 透明像素写地图底、UI 像素写画布内容，一次合成完（mapRefreshed 会把
+				// mapDst 并入 blit 区）。
+				mapRefreshed = true
+			}
+		} else if mapBaseOn {
+			mapBaseOn = false
+			fb.setMapBase(rect{}, nil)
+			mapRefreshed = true
+		}
+
+		needBlit := !first && (!prev.empty() || !nd.empty() || mapRefreshed)
 		if drawn || needBlit {
 			boxBlit := prev.union(nd).clamp()
+			if mapRefreshed {
+				boxBlit = boxBlit.union(mapDstRect()).clamp()
+			}
 			if chargeFull {
 				fb.blitOpaqueFull(cv)
 			} else if !boxBlit.empty() {

@@ -177,6 +177,11 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 		// 没有可用背景（车机断开 / 无帧）：不接管，继续画常规组件，
 		// 让原厂仪表画面露出来，而不是留一片空白。
 	}
+	// 地图卡片整块重绘：原厂右侧 UI 从 fb0 抠亮像素直通（画在地图底之上、
+	// 其余组件之下）。只在有地图帧时画；没有帧时整套重绘回退原厂画面。
+	if mapRedrawWanted(cfg, s) && ecMapLatest() != nil && !cardYield(time.Now().UnixMilli()) {
+		paintMapUi(cv)
+	}
 	P := pal(night)
 	car := carPark
 	if !park {

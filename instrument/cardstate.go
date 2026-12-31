@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -120,10 +121,24 @@ func (c oemCards) ageMs(now time.Time) int64 {
 // D-Bus 切卡键/菜单事件和 allcard 刷新；读取循环会立即读一次，再以 60ms 补读，
 // 因为按键事件可能早于属性落盘。
 func wakeCardRead() {
+	// 记录切卡事件时刻：地图整块重绘在切卡后短时间让出原厂画面，等新卡状态落定。
+	cardSwitchAt.Store(time.Now().UnixMilli())
 	select {
 	case cardWake <- struct{}{}:
 	default: // 已经有一个待处理，合并
 	}
+}
+
+// cardSwitchAt 最近一次切卡事件（含属性变化/切卡键/菜单/同步信号）的毫秒时刻。
+// 地图重绘在切卡后 mapCardYieldMs 内让出原厂画面，避免「地图还盖着、原厂已换卡」的不同步。
+var cardSwitchAt atomic.Int64
+
+const mapCardYieldMs = 900
+
+// cardYield 当前是否处于「切卡避让」窗口。
+func cardYield(nowMs int64) bool {
+	t := cardSwitchAt.Load()
+	return t > 0 && nowMs-t >= 0 && nowMs-t < mapCardYieldMs
 }
 
 // parseCardValue 解析 getprop 的单行输出。只接受 0..5；空值/异常/越界都算未知。

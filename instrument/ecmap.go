@@ -1,0 +1,341 @@
+package main
+
+// 原厂导航小地图帧源：仪表 ECluster 环形缓冲（/dev/shm/carservice/ECluster）。
+//
+// 格式来自 P7 SHOW《仪表小地图抓取技术文档 v2.3.1》，2027-01-01 在本机实测核对：
+//   - 0x008 seq(u32)、0x010 ringSize(u32)、0x014 w(u32 写入字节计数)
+//   - 数据环从 BASE=868 开始，当前位置 = BASE + (w % ringSize)
+//   - 记录头 16 字节：[u1][u2=0xaaaa0003][u3][u4=负载长]，u1 = u4 + 12；
+//     u3 = 0x4170a61d 为 660×660 JPEG 小地图（文档正文写的 0x416fa61d 是笔误，
+//     真正的特征字节序列是 03 00 aa aa 1d a6 70 41）
+//   - 车机 montecarlo MiniMapService 渲染、carservice 转发，约 5fps 持续写入，
+//     与车机前台是否显示地图无关
+//
+// 只读这个文件，不碰 fb0/fb1。帧解码/缩放放在后台 goroutine，主绘制循环只
+// 原子取最新一帧（5fps 的 660×660 JPEG 解码在仪表 CPU 上不便宜，不能卡住 UI）。
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/jpeg"
+	"log"
+	"os"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	ecPath        = "/dev/shm/carservice/ECluster"
+	ecBase        = 868
+	ecRingOff     = 16
+	ecWOff        = 20
+	ecRecTypeJpeg = 0x4170a61d
+	ecRingDefault = 4194304
+	ecWinDefault  = 96 * 1024
+)
+
+// 地图铺放目标：屏幕右侧整块（顶到屏幕顶、右到屏幕右缘、下到屏幕底）。
+// 原厂小地图在 fb0 只占 (1235,60) 660×568（底部 92 行被原厂状态条压住），
+// 这里用 ECluster 的完整 660×660 帧等比放大「盖满（cover）」整块。
+const (
+	mapDstX0 = 1235
+	mapDstY0 = 0
+	mapDstX1 = 1920
+	mapDstY1 = 720
+	mapDstW  = mapDstX1 - mapDstX0
+	mapDstH  = mapDstY1 - mapDstY0
+)
+
+// mapFeatherW 地图左缘羽化宽度（px）。原厂地图卡左缘自带约 70~90px 暗角，
+// 新地图铺满后左缘在 x=1235 是硬切；这里放宽一点做 smoothstep 渐隐到底色
+// （底色跟随原厂背景采样，夜≈黑/昼≈浅），左缘更柔和。
+const mapFeatherW = 112
+
+// mapFeatherBase 羽化底色（0xRRGGBB），主循环每轮从 fb0 采样（mapFeatherProbe）。
+var mapFeatherBase atomic.Uint32
+
+// mapFrame 一帧已缩放、已打包成 RGB565（与 fb1 同格式）的像素。
+type mapFrame struct {
+	seq uint64 // 递增帧号（只在成功解出新帧时变）
+	pix []byte // mapDstW * mapDstH * 2 字节，行优先小端
+}
+
+var ecMapCur atomic.Pointer[mapFrame]
+
+// ecMapLatest 返回最新一帧（无则 nil）。
+func ecMapLatest() *mapFrame { return ecMapCur.Load() }
+
+// ecMapLoop 后台持续读环缓冲；有新帧就解码+缩放+发布。
+func ecMapLoop() {
+	f, err := os.Open(ecPath)
+	if err != nil {
+		log.Printf("ecmap: 打不开 %s（%v），地图重绘不可用", ecPath, err)
+		return
+	}
+	defer f.Close()
+	var lastW uint32
+	var seq uint64
+	failN := 0
+	head := make([]byte, 24)
+	for {
+		time.Sleep(60 * time.Millisecond)
+		if _, err := f.ReadAt(head, 0); err != nil {
+			continue
+		}
+		w := binary.LittleEndian.Uint32(head[ecWOff:])
+		if w == lastW {
+			continue
+		}
+		lastW = w
+		ring := int64(binary.LittleEndian.Uint32(head[ecRingOff:]))
+		if ring < 1<<20 {
+			ring = ecRingDefault
+		}
+		jpg := ecGrabLatest(f, ring, w)
+		if jpg == nil {
+			failN++
+			if failN == 1 || failN%300 == 0 {
+				log.Printf("ecmap: 环里没有找到 JPEG 帧（w=%d fail=%d）", w, failN)
+			}
+			continue
+		}
+		failN = 0
+		pix := ecDecode565(jpg, mapFeatherBase.Load())
+		if pix == nil {
+			continue
+		}
+		seq++
+		ecMapCur.Store(&mapFrame{seq: seq, pix: pix})
+	}
+}
+
+// ecGrabLatest 从环形缓冲里回溯找最新一条 JPEG 小地图记录。
+func ecGrabLatest(f *os.File, ring int64, w uint32) []byte {
+	wpos := int64(w % uint32(ring))
+	for _, winN := range []int{ecWinDefault, 256 << 10, 512 << 10} {
+		if int64(winN) > ring {
+			winN = int(ring)
+		}
+		start := wpos - int64(winN)
+		if start < 0 {
+			start += ring
+		}
+		win, err := ecRingRead(f, ring, start, winN)
+		if err != nil {
+			return nil
+		}
+		pat := []byte{0x03, 0x00, 0xaa, 0xaa, 0x1d, 0xa6, 0x70, 0x41}
+		idx := bytes.LastIndex(win, pat)
+		for idx >= 4 && idx+12 <= len(win) {
+			u1 := binary.LittleEndian.Uint32(win[idx-4:])
+			u3 := binary.LittleEndian.Uint32(win[idx+4:])
+			u4 := binary.LittleEndian.Uint32(win[idx+8:])
+			if u3 == ecRecTypeJpeg && u1 == u4+12 && u4 > 1024 && u4 < 1<<20 {
+				payload, err := ecRingRead(f, ring, start+int64(idx)+12, int(u4))
+				if err == nil && len(payload) >= 3 && payload[0] == 0xFF && payload[1] == 0xD8 {
+					return payload
+				}
+			}
+			idx = bytes.LastIndex(win[:idx], pat)
+		}
+	}
+	return nil
+}
+
+// ecRingRead 从环内偏移 off 读 n 字节（自动回绕）。
+func ecRingRead(f *os.File, ring int64, off int64, n int) ([]byte, error) {
+	out := make([]byte, 0, n)
+	for len(out) < n {
+		off %= ring
+		if off < 0 {
+			off += ring
+		}
+		seg := ring - off
+		if seg > int64(n-len(out)) {
+			seg = int64(n - len(out))
+		}
+		buf := make([]byte, seg)
+		if _, err := f.ReadAt(buf, ecBase+off); err != nil {
+			return nil, err
+		}
+		out = append(out, buf...)
+		off += seg
+	}
+	return out, nil
+}
+
+// ecDecode565 解码 660×660 JPEG 并等比 cover 缩放到 mapDst，打包成 RGB565。
+//
+// 采样：Y 做双线性（放大 ~9% 时路名文字比最近邻干净），CbCr 最近邻（4:2:0 本来
+// 就是半分辨率）；转 RGB 用 canvas.go 里同一套定点表。黑地板（r<8,g<4,b<8 → 8,8,8）
+// 防止暗部被 565 打包成 0 后被硬件色键抠成透明洞。
+func ecDecode565(jpg []byte, featherBase uint32) []byte {
+	img, err := jpeg.Decode(bytes.NewReader(jpg))
+	if err != nil {
+		return nil
+	}
+	src, ok := img.(*image.YCbCr)
+	if !ok {
+		return nil
+	}
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw <= 0 || sh <= 0 {
+		return nil
+	}
+	initYCbCrTables()
+
+	scale := float64(mapDstW) / float64(sw)
+	if sy := float64(mapDstH) / float64(sh); sy > scale {
+		scale = sy
+	}
+	xoff := (float64(sw) - float64(mapDstW)/scale) / 2
+
+	// 采样表：源坐标（浮点，已减 0.5 对齐像素中心）
+	x0i := make([]int, mapDstW)
+	x1i := make([]int, mapDstW)
+	xf := make([]float64, mapDstW)
+	cx := make([]int, mapDstW)
+	for x := 0; x < mapDstW; x++ {
+		s := xoff + (float64(x)+0.5)/scale - 0.5
+		if s < 0 {
+			s = 0
+		}
+		if s > float64(sw-1) {
+			s = float64(sw - 1)
+		}
+		i := int(s)
+		if i > sw-2 {
+			i = sw - 2
+		}
+		if i < 0 {
+			i = 0
+		}
+		x0i[x], xf[x] = i, s-float64(i)
+		x1i[x] = i + 1
+		if x1i[x] > sw-1 {
+			x1i[x] = sw - 1
+		}
+		v := xoff + (float64(x)+0.5)/scale
+		ci := int(v)
+		if ci >= sw {
+			ci = sw - 1
+		}
+		cx[x] = ci
+	}
+	y0i := make([]int, mapDstH)
+	y1i := make([]int, mapDstH)
+	yf := make([]float64, mapDstH)
+	cy := make([]int, mapDstH)
+	for y := 0; y < mapDstH; y++ {
+		s := (float64(y)+0.5)/scale - 0.5
+		if s < 0 {
+			s = 0
+		}
+		if s > float64(sh-1) {
+			s = float64(sh - 1)
+		}
+		i := int(s)
+		if i > sh-2 {
+			i = sh - 2
+		}
+		if i < 0 {
+			i = 0
+		}
+		y0i[y], yf[y] = i, s-float64(i)
+		y1i[y] = i + 1
+		if y1i[y] > sh-1 {
+			y1i[y] = sh - 1
+		}
+		v := (float64(y) + 0.5) / scale
+		ci := int(v)
+		if ci >= sh {
+			ci = sh - 1
+		}
+		cy[y] = ci
+	}
+
+	// CbCr 索引：按实际子采样取
+	cidx := func(sx, sy int) (int, int) {
+		switch src.SubsampleRatio {
+		case image.YCbCrSubsampleRatio420:
+			return (sy/2)*src.CStride + sx/2, 0
+		case image.YCbCrSubsampleRatio422:
+			return sy*src.CStride + sx/2, 0
+		case image.YCbCrSubsampleRatio440:
+			return (sy/2)*src.CStride + sx, 0
+		default:
+			return sy*src.CStride + sx, 0
+		}
+	}
+
+	out := make([]byte, mapDstW*mapDstH*2)
+	fbR := float64((featherBase >> 16) & 0xFF)
+	fbG := float64((featherBase >> 8) & 0xFF)
+	fbB := float64(featherBase & 0xFF)
+	Y := src.Y
+	YStride := src.YStride
+	Cb := src.Cb
+	Cr := src.Cr
+	minY, minX := sb.Min.Y, sb.Min.X
+	for y := 0; y < mapDstH; y++ {
+		iy0, iy1 := y0i[y], y1i[y]
+		wy := yf[y]
+		r0 := (minY+iy0)*YStride + minX
+		r1 := (minY+iy1)*YStride + minX
+		off := y * mapDstW * 2
+		for x := 0; x < mapDstW; x++ {
+			yx := x0i[x]
+			xa, xb := x1i[x], xf[x]
+			// Y 双线性
+			top := float64(Y[r0+yx])*(1-xb) + float64(Y[r0+xa])*xb
+			bot := float64(Y[r1+yx])*(1-xb) + float64(Y[r1+xa])*xb
+			yi := int32(top*(1-wy)+bot*wy+0.5)
+			if yi > 255 {
+				yi = 255
+			}
+			ci, _ := cidx(cx[x], cy[y])
+			cb := int32(Cb[ci])
+			cr := int32(Cr[ci])
+			yy := ycbcrY[yi]
+			r := (yy + ycbcrR[cr]) >> 8
+			g := (yy + ycbcrG1[cb] + ycbcrG2[cr]) >> 8
+			b := (yy + ycbcrB[cb]) >> 8
+			if r < 0 {
+				r = 0
+			} else if r > 255 {
+				r = 255
+			}
+			if g < 0 {
+				g = 0
+			} else if g > 255 {
+				g = 255
+			}
+			if b < 0 {
+				b = 0
+			} else if b > 255 {
+				b = 255
+			}
+			if x < mapFeatherW {
+				// 左缘羽化：smoothstep 渐隐到 Sampling 到的原厂背景底色（夜黑/昼浅）
+				t := float64(x) / float64(mapFeatherW)
+				k := t * t * (3 - 2*t)
+				r = int32(float64(r)*k + float64(fbR)*(1-k) + 0.5)
+				g = int32(float64(g)*k + float64(fbG)*(1-k) + 0.5)
+				b = int32(float64(b)*k + float64(fbB)*(1-k) + 0.5)
+			}
+			if r < 8 && g < 4 && b < 8 {
+				r, g, b = 8, 8, 8
+			}
+			v := pack565(uint8(r), uint8(g), uint8(b))
+			if v == 0 {
+				v = 1 // 0 是 fb1 色键，纯黑会变透明洞
+			}
+			out[off] = byte(v)
+			out[off+1] = byte(v >> 8)
+			off += 2
+		}
+	}
+	return out
+}

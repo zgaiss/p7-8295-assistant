@@ -110,6 +110,11 @@ type FeatureCfg struct {
 	// DynBottom 动态续航显示在底部数据行（占用 4 个槽位之一），
 	// 打开后原厂 WLTP 上方的动态续航不再画。
 	DynBottom bool `json:"dynBottom"`
+	// MapRedraw 地图卡片整块重绘：原厂右侧卡片选中「地图」时，用 ECluster 的
+	// 660×660 小地图帧铺满屏幕右侧整块，并把原厂右侧 UI（顶条警示、右下状态条、
+	// 转向提示卡）从 fb0 抠亮像素直通叠回原位（见 ecmap.go / mapredraw.go）。
+	// 默认关；App 端开启前会弹免责声明与警告。
+	MapRedraw bool `json:"mapRedraw"`
 	Debug     bool `json:"debug"` // 调试信息
 }
 
