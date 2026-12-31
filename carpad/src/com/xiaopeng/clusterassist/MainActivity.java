@@ -534,6 +534,39 @@ public class MainActivity extends Activity {
         LinearLayout contentRoot=sectionPage(21,"导航与音乐","导航开关、歌词与音乐卡。");
         LinearLayout contentCard=card();
         switchRow(contentCard,"导航信息","导航卡片显示与地图区域",swNav);
+        // 地图卡片整块重绘（实验）：原厂右侧卡片选「地图」时，右侧整块用仪表地图帧铺满，
+        // 原厂 UI（顶条警示/右下状态条/转向卡等）从 fb0 直通叠回原位；不影响其它显示项。
+        // 开启前必须弹免责声明与警告，取消则开关拨回关闭（不算开启）。
+        LinearLayout mapRedrawRow=ui.toggleItem("地图卡片整块重绘","实验",
+                "原厂右侧卡片切到「地图」时，右侧整块显示地图，并重绘原厂电量/续航/时间/警示等 UI；不影响现有显示项。",
+                prefs.mapRedraw,new PillSwitch.OnChange(){
+            @Override public void onChanged(final PillSwitch sw,boolean checked){
+                if(syncing)return;
+                if(!checked){
+                    prefs.mapRedraw=false;
+                    prefs.save(MainActivity.this);
+                    schedulePush(700,false);
+                    return;
+                }
+                new CarDialog(ui).setTitle("免责声明与警告").setCancelable(false)
+                        .setMessage("「地图卡片整块重绘」为实验性功能：\n\n"
+                                +"1. 开启后，原厂右侧卡片选中「地图」时，仪表右侧整块区域将由本程序用地图片帧重绘铺满，并从原厂画面提取叠加原厂 UI（顶条警示灯、右下电量/续航/时间、转向提示卡等）。\n"
+                                +"2. 显示效果可能与原厂存在差异，个别元素可能错位、闪烁或缺失。\n"
+                                +"3. 本功能不改变车辆任何安全系统；驾驶中请以实际道路、标志标线及仪表原厂警示为准，切勿因显示差异分散注意力。\n\n"
+                                +"因使用本功能产生的任何直接或间接后果，由使用者自行承担。")
+                        .setNegativeButton("取消",new DialogInterface.OnClickListener(){
+                            @Override public void onClick(DialogInterface d,int w){ silentSet(sw,false); }
+                        })
+                        .setPositiveButton("我已知晓并开启",new DialogInterface.OnClickListener(){
+                            @Override public void onClick(DialogInterface d,int w){
+                                prefs.mapRedraw=true;
+                                prefs.save(MainActivity.this);
+                                schedulePush(700,false);
+                            }
+                        }).show();
+            }
+        });
+        contentCard.addView(mapRedrawRow);rule(contentCard);
         navRow(contentCard,"音乐与歌词","歌词、字号与样式",4);
         navRow(contentCard,"旧版歌词布局","关闭底部音乐卡后生效",8);
         contentRoot.addView(contentCard);space(contentRoot,12);
@@ -601,47 +634,12 @@ public class MainActivity extends Activity {
         LinearLayout raw=sectionPage(16,"充电数据自检","查看已有充电状态与原始数据。");
         group(raw,"自检",charge,"充电数据自检");remainder(raw,charge);
 
-        LinearLayout more=sectionPage(23,"更多显示","电压与温度、瞬时功率条、动态续航、电池损耗、海拔与地图重绘。");
+        LinearLayout more=sectionPage(23,"更多显示","电压与温度、瞬时功率条、动态续航、电池损耗与海拔。");
         group(more,"电压与温度",display,"左下角区域（行车模式右侧）");
         group(more,"瞬时功率条",display,"瞬时功率条");
         group(more,"动态续航",display,"动态续航");
         group(more,"电池损耗（SOH）",display,"电池损耗（SOH）");
         group(more,"海拔高度仪",display,"海拔高度仪");
-        // 地图卡片整块重绘（实验）：原厂右侧卡片选「地图」时，右侧整块用仪表地图帧铺满，
-        // 原厂 UI（顶条警示/右下状态条/转向卡等）从 fb0 直通叠回原位；不影响其它显示项。
-        // 开启前必须弹免责声明与警告，取消则开关拨回关闭（不算开启）。
-        LinearLayout mapRedrawRow=ui.toggleItem("地图卡片整块重绘","实验",
-                "原厂右侧卡片切到「地图」时，右侧整块显示地图，并重绘原厂电量/续航/时间/警示等 UI；不影响现有显示项。",
-                prefs.mapRedraw,new PillSwitch.OnChange(){
-            @Override public void onChanged(final PillSwitch sw,boolean checked){
-                if(syncing)return;
-                if(!checked){
-                    prefs.mapRedraw=false;
-                    prefs.save(MainActivity.this);
-                    schedulePush(700,false);
-                    return;
-                }
-                new CarDialog(ui).setTitle("免责声明与警告").setCancelable(false)
-                        .setMessage("「地图卡片整块重绘」为实验性功能：\n\n"
-                                +"1. 开启后，原厂右侧卡片选中「地图」时，仪表右侧整块区域将由本程序用地图片帧重绘铺满，并从原厂画面提取叠加原厂 UI（顶条警示灯、右下电量/续航/时间、转向提示卡等）。\n"
-                                +"2. 显示效果可能与原厂存在差异，个别元素可能错位、闪烁或缺失。\n"
-                                +"3. 本功能不改变车辆任何安全系统；驾驶中请以实际道路、标志标线及仪表原厂警示为准，切勿因显示差异分散注意力。\n\n"
-                                +"因使用本功能产生的任何直接或间接后果，由使用者自行承担。")
-                        .setNegativeButton("取消",new DialogInterface.OnClickListener(){
-                            @Override public void onClick(DialogInterface d,int w){ silentSet(sw,false); }
-                        })
-                        .setPositiveButton("我已知晓并开启",new DialogInterface.OnClickListener(){
-                            @Override public void onClick(DialogInterface d,int w){
-                                prefs.mapRedraw=true;
-                                prefs.save(MainActivity.this);
-                                schedulePush(700,false);
-                            }
-                        }).show();
-            }
-        });
-        java.util.ArrayList<View> mapRedrawRows=new java.util.ArrayList<View>();
-        mapRedrawRows.add(mapRedrawRow);
-        group(more,"地图卡片整块重绘",mapRedrawRows);
 
         LinearLayout layout=sectionPage(11,"显示细调","仪表叠加层配置与车机设置主题独立。");
         group(layout,"仪表日夜配色",debug,"日夜配色");group(layout,"车模动画",debug,"缩放设置");
