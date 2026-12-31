@@ -417,7 +417,21 @@ public class MainActivity extends Activity {
         navRow(quick,"导航与音乐","导航开关、歌词与音乐卡",21);
         navRow(quick,"充电","充电界面、演示与播放器",5);
         navRow(quick,"系统","连接、部署、诊断与维护",22);
-        if(wide){weight(two,quick,1.2f);gap(two,14);weight(two,captureCard(),1);}
+        if(wide){
+            // 快捷入口与仪表布局示意：等宽（各 1 份）等高，并排时外框大小一致
+            LinearLayout cap=captureCard();
+            two.setBaselineAligned(false);
+            weight(two,quick,1f);gap(two,14);weight(two,cap,1f);
+            final View qv=quick, cv=cap;
+            two.addOnLayoutChangeListener(new View.OnLayoutChangeListener(){
+                @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int or,int ob){
+                    int h=Math.max(qv.getHeight(),cv.getHeight());
+                    if(h<=0)return;
+                    ViewGroup.LayoutParams a=qv.getLayoutParams(), d=cv.getLayoutParams();
+                    if(a.height!=h || d.height!=h){ a.height=h; d.height=h; qv.requestLayout(); cv.requestLayout(); }
+                }
+            });
+        }
         else {two.addView(quick);space(two,12);two.addView(captureCard());} home.addView(two);
 
         LinearLayout displayRoot=sectionPage(20,"显示","仪表画什么：内容、布局与灯光。");
