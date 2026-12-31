@@ -290,3 +290,31 @@ tools/{jdk,bt,plat,go}  平台相关工具链（Windows/macOS 二进制不同）
 - 不做未经确认的破坏性操作（删分支、重写历史、改仓库可见性、改协作者权限）
 - 需要改仓库设置（可见性、分支保护、协作者）时，先说明后果并取得明确同意
 - 交付时如实报告：改了哪些文件、验证命令与实际输出、README 是否已同步、自查修正了什么、已知未解决的问题
+
+---
+
+## 13. 发布与在线更新（GitHub Releases，硬性）
+
+车机 App「系统 → 在线更新」直接从 **GitHub Releases** 拉新版本，只认下面这套约定。任何协作者发版都必须遵守，否则客户端发现不了：
+
+1. **tag 名 = `v<versionName>`**，与 `carpad/AndroidManifest.xml` 的 `versionName` 完全一致（例：`v2.25.12`）。
+2. **Release 必须上传 APK 资产** `P7仪表助手-<versionName>.apk`（`dist/` 下 `sh build-all.sh` 产出的原样文件，不要改名、不要压缩、不要只传 sha256.txt——没有 `.apk` 资产的 Release 会被客户端直接跳过，如 v2.19.5）。
+3. **versionCode / versionName 必须先递增并写入 Manifest**（见第 9 节）；客户端按 versionCode 比较，只有更高的包才会被安装。
+4. **已发布的 Release 不要替换 APK 资产**；要发新内容就递增版本号重发。
+5. Release 正文写更新说明（客户端「在线更新」页会显示）。
+
+### 发布步骤（合并 PR 之后）
+
+```bash
+git switch main && git pull
+sh build-all.sh                       # 产出 dist/P7仪表助手-<versionName>.apk
+export GITHUB_TOKEN=<有 repo 写权限的 token>
+python tools/release.py               # 自动：读 Manifest → 建 tag/Release → 上传 APK
+# 也可 python tools/release.py --notes "本次更新：…" 或 --notes-file notes.md
+# 先看要做什么：python tools/release.py --dry-run
+```
+
+- 脚本会拒绝：dist 里没有当前版本 APK、Release 已存在、缺 token。手动在 GitHub 网页建 Release 也必须遵守上面的 1~4（选 tag `v<版本>`、上传同名 APK、正文写更新说明）。
+- 只合并 PR 忘了建 Release → 已装用户点「在线更新」不会发现新版本（显示"已是最新"或"没有带 APK 的 Release"）。
+- token 不要写进仓库、README 或脚本；用完删除环境变量或吊销。
+

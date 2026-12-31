@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.11）
+# P7 仪表助手 · 源码（v2.25.12）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.11 的完整源码，对应 APK：`P7仪表助手-2.25.11.apk`（versionCode 276）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.12 的完整源码，对应 APK：`P7仪表助手-2.25.12.apk`（versionCode 277）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -354,6 +354,17 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       关键词去括号后缀/副标题、按歌手+歌名命中加分、伴奏/cover/原唱/remix 减分、最多试 5 首；
       成功缓存内存，失败 30 秒退避，同曲不并发。
     - LRC 解析会丢弃 `//` 注释行和「作词/作曲/编曲/制作人/原唱…」这类制作信息行。
+
+18. **在线更新（GitHub Releases，v2.25.12）**。
+
+    - 入口：系统 → 在线更新（page 24）。检查 `api.github.com/repos/zgaiss/p7-8295-assistant/releases?per_page=10`，
+      按时间倒序找第一个带 `.apk` 资产的 Release（无 APK 的旧版跳过），与当前 versionName 按点分数字比较。
+    - 发布约定：正式版本打 tag `v<versionName>`，Release 上传资产 `P7仪表助手-<versionName>.apk`（即 dist 包）。
+    - 下载到 `files/update/P7A_<ver>.apk`（私有目录），完成后校验：包名 `com.xiaopeng.clusterassist`、
+      versionCode 高于当前、签名与当前一致；通过后经 `UpdateProvider`（content:// 只读，FLAG_GRANT_READ_URI_PERMISSION）
+      拉起系统安装器，安装按钮由用户点。Manifest 增 `REQUEST_INSTALL_PACKAGES` 权限与 provider 声明。
+    - 仪表端更新沿用既有机制：APK 内嵌 `assets/p7assist`，装完打开 App 版本自检自动推送或点「一键部署」。
+    - 维护者发布：合并 PR 后 `sh build-all.sh` → `python tools/release.py`（读 Manifest 版本，建 `tag v<版本>` 的 Release 并上传 `P7仪表助手-<版本>.apk`，需要 GITHUB_TOKEN）；手工在网页建 Release 也必须 tag `v<版本>` + 上传同名 APK。**不传 APK 的 Release 客户端会跳过**；完整约定见 AGENTS.md 第 13 节。
 
 ## 五、目录
 

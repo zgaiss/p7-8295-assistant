@@ -76,6 +76,11 @@ public class MainActivity extends Activity {
             legacyOptionsCard, legacyTip, legacyLayoutControls, musicTieCard, bottomOccupiedHint,
             chargeStateRow, chargeWarnRow, chargePreviewHint, trafficDemoCard, trafficDemoHint;
     private TextView[] cornerModeButtons;
+    /** 在线更新（GitHub Releases）页面：控件与状态 */
+    private TextView tvUpdCur, tvUpdLatest, tvUpdNotes, tvUpdState, btnUpdInstall;
+    private UpdateChecker.Release updRelease;
+    private java.io.File updFile;
+    private boolean updChecking, updDownloading;
     private TextView tvZoomSpeed, tvZoomMs, tvScale, tvDx, tvDy, btnDayNight;
     private EditText etHost, etPort, etUser, etPass;
 
@@ -318,6 +323,86 @@ public class MainActivity extends Activity {
         }
         if(currentPage==3 && healthLog!=null)healthLog.setText(SettingsHealth.summary(healthFilter));
     }
+    // ---------------- 在线更新（GitHub Releases） ----------------
+
+    private void updStartCheck() {
+        if (updChecking || updDownloading) return;
+        updChecking = true;
+        if (tvUpdState != null) tvUpdState.setText("正在连接 GitHub 检查最新 Release…");
+        UpdateChecker.check(new UpdateChecker.CheckCb() {
+            @Override public void onCheck(final UpdateChecker.Release r, final String err) {
+                updChecking = false;
+                if (tvUpdState == null) return;
+                if (err != null) { tvUpdState.setText(err); return; }
+                String cur = UpdateChecker.currentVersion(MainActivity.this);
+                tvUpdLatest.setText("最新版本：" + r.tag + (r.apkSize > 0
+                        ? String.format(java.util.Locale.ROOT, "（%.1f MB）", r.apkSize / 1048576.0) : ""));
+                tvUpdNotes.setText(r.notes == null ? "" :
+                        (r.notes.length() > 600 ? r.notes.substring(0, 600) + "…" : r.notes));
+                if (UpdateChecker.compareVersion(r.version, cur) > 0) {
+                    updRelease = r;
+                    updFile = null;
+                    tvUpdState.setText("发现新版本 " + r.version + "（当前 " + cur + "），点「下载并安装」。");
+                } else {
+                    updRelease = null;
+                    tvUpdState.setText("已是最新版本（当前 " + cur + "）。");
+                }
+            }
+        });
+    }
+
+    private void updStartDownload() {
+        if (updDownloading || updChecking) return;
+        if (updRelease == null) { updStartCheck(); return; }
+        if (updFile != null && updFile.exists()) { updInstall(updFile); return; }
+        final UpdateChecker.Release rel = updRelease;
+        updDownloading = true;
+        tvUpdState.setText("正在下载 " + rel.apkName + " …");
+        UpdateChecker.download(this, rel, new UpdateChecker.DlCb() {
+            @Override public void onProgress(final long done, final long total) {
+                main.post(new Runnable() { @Override public void run() {
+                    if (tvUpdState == null) return;
+                    if (total > 0) tvUpdState.setText(String.format(java.util.Locale.ROOT,
+                            "正在下载… %.1f / %.1f MB", done / 1048576.0, total / 1048576.0));
+                    else tvUpdState.setText(String.format(java.util.Locale.ROOT,
+                            "正在下载… %.1f MB", done / 1048576.0));
+                } });
+            }
+            @Override public void onDone(final java.io.File apk, final String err) {
+                updDownloading = false;
+                main.post(new Runnable() { @Override public void run() {
+                    if (tvUpdState == null) return;
+                    if (err != null) { tvUpdState.setText(err); return; }
+                    String bad = UpdateChecker.verifyApk(MainActivity.this, apk);
+                    if (bad != null) {
+                        apk.delete();
+                        tvUpdState.setText("安装包校验失败：" + bad);
+                        return;
+                    }
+                    updFile = apk;
+                    tvUpdState.setText("下载完成并通过校验，正在拉起系统安装界面…");
+                    updInstall(apk);
+                } });
+            }
+        });
+    }
+
+    private void updInstall(java.io.File apk) {
+        try {
+            String name = android.net.Uri.encode(apk.getName());
+            Intent it = new Intent(Intent.ACTION_VIEW);
+            it.setDataAndType(android.net.Uri.parse("content://" + UpdateProvider.AUTHORITY + "/" + name),
+                    "application/vnd.android.package-archive");
+            it.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            it.setComponent(new android.content.ComponentName(
+                    "com.android.packageinstaller", "com.android.packageinstaller.PackageInstallerActivity"));
+            startActivity(it);
+            if (tvUpdState != null) tvUpdState.setText("已拉起系统安装界面，请点「安装」。装完打开 App 会自动推送新仪表程序，或点「一键部署」。");
+        } catch (Throwable t) {
+            if (tvUpdState != null) tvUpdState.setText("无法拉起安装界面：" + t);
+        }
+    }
+
     private LinearLayout captureCard() {
         LinearLayout c=card();
         c.addView(strong("仪表布局示意",CarStyle.SECTION,ui.textTitle));space(c,12);
@@ -461,6 +546,7 @@ public class MainActivity extends Activity {
         navRow(systemCard,"运行日志",null,3);
         navRow(systemCard,"连接健康",null,17);
         navRow(systemCard,"维护与恢复",null,13);
+        navRow(systemCard,"在线更新","GitHub 检查新版本并安装",24);
         systemRoot.addView(systemCard);space(systemRoot,12);
 
         LinearLayout conn=sectionPage(0,"连接与部署","保留原有测试连接和部署流程。");
@@ -554,6 +640,24 @@ public class MainActivity extends Activity {
         LinearLayout maint=sectionPage(13,"维护与恢复","沿用原有确认流程，不在首页放清理按钮。");
         group(maint,"首次安装",connection,"首次安装（只需一次）");
         group(maint,"仪表程序维护",dangerRows);group(maint,"进程维护",debug,"危险操作");
+
+        LinearLayout upd=sectionPage(24,"在线更新","通过 GitHub Releases 检查新版本、下载并安装。");
+        LinearLayout updInfo=card();
+        updInfo.addView(strong("版本",CarStyle.SECTION,ui.textTitle));
+        tvUpdCur=txt("当前版本："+UpdateChecker.currentVersion(this),18,ui.textTitle);updInfo.addView(tvUpdCur);space(updInfo,4);
+        tvUpdLatest=txt("最新版本：未检查",18,ui.textTitle);updInfo.addView(tvUpdLatest);space(updInfo,4);
+        tvUpdNotes=txt("",15,ui.textSub);updInfo.addView(tvUpdNotes);
+        upd.addView(updInfo);space(upd,12);
+        LinearLayout updAct=card();
+        tvUpdState=txt("点「检查更新」查询 GitHub 最新 Release。",15,ui.textSub);updAct.addView(tvUpdState);space(updAct,10);
+        LinearLayout updBtns=horizontal();
+        weight(updBtns,ui.button("检查更新",true,new View.OnClickListener(){ @Override public void onClick(View v){ updStartCheck(); } }),1);
+        gap(updBtns,12);
+        btnUpdInstall=ui.button("下载并安装",false,new View.OnClickListener(){ @Override public void onClick(View v){ updStartDownload(); } });
+        weight(updBtns,btnUpdInstall,1);
+        updAct.addView(updBtns);
+        upd.addView(updAct);space(upd,12);
+        upd.addView(txt("更新源：github.com/"+UpdateChecker.REPO+" 的 Releases。下载后先校验包名、版本号与签名，再拉起系统安装器（安装按钮由你点）。装完后如仪表端有更新，打开 App 会自动推送，或点「一键部署」。维护者发布：合并 main 后运行 python tools/release.py（tag v<版本> + Release 附件 P7仪表助手-<版本>.apk，见 AGENTS.md 第 13 节）。",14,ui.textSub));
         display.remove("导航地图区域"); // 导航开关已在首页。
         remainder(layout,display);remainder(maint,connection);remainder(diag,debug);
 
@@ -602,6 +706,7 @@ public class MainActivity extends Activity {
             case 6: case 7: case 11: case 23: return 20;   // 显示
             case 4: case 8: return 21;                     // 导航与音乐
             case 0: case 10: case 12: case 13: case 17: case 3: return 22; // 系统
+            case 24: return 22;                            // 在线更新
             case 14: case 15: case 16: return 5;           // 充电
             default: return 1;
         }
@@ -619,7 +724,7 @@ public class MainActivity extends Activity {
         if(i==5||i==14||i==15||i==16)tab=3;                       // 充电
         else if(i==21||i==4||i==8)tab=2;                          // 导航与音乐
         else if(i==20||i==6||i==7||i==11||i==23)tab=1;            // 显示
-        else if(i==22||i==0||i==10||i==12||i==13||i==17||i==3)tab=4; // 系统
+        else if(i==22||i==0||i==10||i==12||i==13||i==17||i==3||i==24)tab=4; // 系统
         else tab=0;                                               // 概览
         int oldTab=selectedTab;selectedTab=tab;
         for(int k=0;k<5;k++){
