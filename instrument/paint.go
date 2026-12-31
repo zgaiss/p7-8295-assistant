@@ -575,7 +575,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 		segs = append(segs, struct {
 			text string
 			w    bool
-		}{"h", false})
+		}{"时", false})
 		if mins%60 > 0 {
 			segs = append(segs, struct {
 				text string
@@ -584,7 +584,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 			segs = append(segs, struct {
 				text string
 				w    bool
-			}{"m", false})
+			}{"分", false})
 		}
 	} else {
 		segs = append(segs, struct {
@@ -594,7 +594,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 		segs = append(segs, struct {
 			text string
 			w    bool
-		}{"m", false})
+		}{"分", false})
 	}
 	navLeft, navOK := navSideLeft(cfg, s)
 	if !navOK {

@@ -22,6 +22,11 @@ from fontTools import subset
 SRC_FONT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..", "..", "ref", "p7assist", "wj", "Alibaba-PuHuiTi-Regular.ttf")
+if not os.path.exists(SRC_FONT):
+    # 独立仓库没有原 ref 目录时，用随仓库的完整普惠体
+    SRC_FONT = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "..", "carpad", "assets", "Alibaba-PuHuiTi-Regular.ttf")
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "cjk.ttf")
 
 # ---- 渲染文案清单（= 屏幕上一共会显示的中文标签）----
@@ -32,6 +37,7 @@ LABELS = [
     "平均",              # 底部中央行程段
     "剩余里程 / 时间",   # 导航卡片 1 标题
     "到达时间",          # 导航卡片 2 标题
+    "时分",              # 导航卡片 1 用时单位（1时20分 / 25分）
     "℃",                # 胎温单位（摄氏）
 ]
 
