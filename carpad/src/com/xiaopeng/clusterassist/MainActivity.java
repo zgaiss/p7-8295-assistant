@@ -540,12 +540,12 @@ public class MainActivity extends Activity {
 
         LinearLayout systemRoot=sectionPage(22,"系统","连接、部署、诊断与维护。");
         LinearLayout systemCard=card();
-        navRow(systemCard,"连接与部署",null,0);
-        navRow(systemCard,"数据桥与权限",null,10);
-        navRow(systemCard,"诊断与日志",null,12);
-        navRow(systemCard,"运行日志",null,3);
-        navRow(systemCard,"连接健康",null,17);
-        navRow(systemCard,"维护与恢复",null,13);
+        navRow(systemCard,"连接与部署","测试连接与部署仪表程序",0);
+        navRow(systemCard,"数据桥与权限","数据桥授权、状态与重启",10);
+        navRow(systemCard,"诊断与日志","连接检查与原始数据",12);
+        navRow(systemCard,"运行日志","按来源分组的事件与原始日志",3);
+        navRow(systemCard,"连接健康","发送、回传与数据代理状态",17);
+        navRow(systemCard,"维护与恢复","清理、重启等维护操作",13);
         navRow(systemCard,"在线更新","GitHub 检查新版本并安装",24);
         systemRoot.addView(systemCard);space(systemRoot,12);
 
@@ -592,8 +592,8 @@ public class MainActivity extends Activity {
 
         LinearLayout chg=sectionPage(5,"充电模式","充电界面独立设置，演示和诊断另开。");
         group(chg,"充电界面",charge,"充电界面");
-        LinearLayout chgNav=card();navRow(chgNav,"驻车演示",null,14);navRow(chgNav,"播放器与资源",null,15);
-        navRow(chgNav,"充电数据自检",null,16);chg.addView(chgNav);space(chg,12);chg.addView(captureCard());
+        LinearLayout chgNav=card();navRow(chgNav,"驻车演示","模拟数值与警示预览",14);navRow(chgNav,"播放器与资源","资源、帧率、状态与写屏",15);
+        navRow(chgNav,"充电数据自检","充电状态与原始数据查看",16);chg.addView(chgNav);space(chg,12);chg.addView(captureCard());
         LinearLayout demo=sectionPage(14,"驻车演示","沿用现有模拟数值和警示预览。");
         group(demo,"演示项",charge,"调试");
         LinearLayout player=sectionPage(15,"播放器与资源","资源、帧率、状态和写屏选项。");
@@ -628,10 +628,10 @@ public class MainActivity extends Activity {
         String[] notes={"收到发送回执不等于所有内容均已上屏。","根据最后一次收到的 HTTP 状态判断。","快照能收到，不代表每个字段都有有效读数。"};
         for(int i=0;i<3;i++){stateCard.addView(strong(hs[i],18,ui.textTitle));detailsHealth[i]=txt("",16,ui.textSub);
             stateCard.addView(detailsHealth[i]);stateCard.addView(txt(notes[i],14,ui.textSub));space(stateCard,12);}
-        navRow(stateCard,"检查车机授权",null,10);navRow(stateCard,"查看运行日志",null,3);health.addView(stateCard);
+        navRow(stateCard,"检查车机授权","车机授权状态与补授权",10);navRow(stateCard,"查看运行日志","按来源分组的事件日志",3);health.addView(stateCard);
 
         LinearLayout diag=sectionPage(12,"诊断与日志","先检查连接和数据，再查看原文。");
-        LinearLayout dl=card();navRow(dl,"连接健康",null,17);navRow(dl,"运行日志",null,3);diag.addView(dl);space(diag,12);
+        LinearLayout dl=card();navRow(dl,"连接健康","发送、回传与数据代理状态",17);navRow(dl,"运行日志","按来源分组的事件与原始日志",3);diag.addView(dl);space(diag,12);
         group(diag,"仪表状态",debug,"仪表状态（status.json，2 秒刷新）");
         trafficDemoHint=ui.note("如需预览模拟相位，请先开启「红绿灯读秒」。");diag.addView(trafficDemoHint);
         trafficDemoCard=group(diag,"红绿灯模拟",trafficDemo);
@@ -656,8 +656,7 @@ public class MainActivity extends Activity {
         btnUpdInstall=ui.button("下载并安装",false,new View.OnClickListener(){ @Override public void onClick(View v){ updStartDownload(); } });
         weight(updBtns,btnUpdInstall,1);
         updAct.addView(updBtns);
-        upd.addView(updAct);space(upd,12);
-        upd.addView(txt("更新源：github.com/"+UpdateChecker.REPO+" 的 Releases。下载后先校验包名、版本号与签名，再拉起系统安装器（安装按钮由你点）。装完后如仪表端有更新，打开 App 会自动推送，或点「一键部署」。维护者发布：合并 main 后运行 python tools/release.py（tag v<版本> + Release 附件 P7仪表助手-<版本>.apk，见 AGENTS.md 第 13 节）。",14,ui.textSub));
+        upd.addView(updAct);
         display.remove("导航地图区域"); // 导航开关已在首页。
         remainder(layout,display);remainder(maint,connection);remainder(diag,debug);
 
