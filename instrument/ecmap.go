@@ -295,6 +295,71 @@ func ecDecode565(jpg []byte) []byte {
 	Cb := src.Cb
 	Cr := src.Cr
 	minY, minX := sb.Min.Y, sb.Min.X
+	if src.SubsampleRatio == image.YCbCrSubsampleRatio420 {
+		// ---- 4:2:0 快路径（仪表小地图帧都是 4:2:0）----
+		// 原逐像素循环有：每像素调闭包 cidx 走 switch、Y 双线性 4 次 float64 转换、
+		// 两个 1-x 乘加；660×660→685×720 约 49 万像素，在 i.MX6 单核上占几十毫秒。
+		// 这里把权重预成 16.16 定点（int32），CbCr 行基与列索引提前算好，纯整数运算。
+		wx := make([]int32, mapDstW)
+		cx2 := make([]int, mapDstW)
+		for x := 0; x < mapDstW; x++ {
+			wx[x] = int32(xf[x]*65536 + 0.5)
+			cx2[x] = cx[x] / 2
+		}
+		for y := 0; y < mapDstH; y++ {
+			iy0, iy1 := y0i[y], y1i[y]
+			wy := int32(yf[y]*65536 + 0.5)
+			wy1 := 65536 - wy
+			r0 := (minY+iy0)*YStride + minX
+			r1 := (minY+iy1)*YStride + minX
+			cRow := (cy[y] / 2) * src.CStride
+			off := y * mapDstW * 2
+			for x := 0; x < mapDstW; x++ {
+				w := wx[x]
+				w1 := 65536 - w
+				xa, xb := x0i[x], x1i[x]
+				top := int32(Y[r0+xa])*w1 + int32(Y[r0+xb])*w
+				bot := int32(Y[r1+xa])*w1 + int32(Y[r1+xb])*w
+				yi := int32((int64(top)*int64(wy1) + int64(bot)*int64(wy) + (1 << 31)) >> 32)
+				if yi > 255 {
+					yi = 255
+				}
+				ci := cRow + cx2[x]
+				yy := ycbcrY[yi]
+				cb := int32(Cb[ci])
+				cr := int32(Cr[ci])
+				r := (yy + ycbcrR[cr]) >> 8
+				g := (yy + ycbcrG1[cb] + ycbcrG2[cr]) >> 8
+				bl := (yy + ycbcrB[cb]) >> 8
+				if r < 0 {
+					r = 0
+				} else if r > 255 {
+					r = 255
+				}
+				if g < 0 {
+					g = 0
+				} else if g > 255 {
+					g = 255
+				}
+				if bl < 0 {
+					bl = 0
+				} else if bl > 255 {
+					bl = 255
+				}
+				if r < 8 && g < 4 && bl < 8 {
+					r, g, bl = 8, 8, 8
+				}
+				v := pack565(uint8(r), uint8(g), uint8(bl))
+				if v == 0 {
+					v = 1
+				}
+				out[off] = byte(v)
+				out[off+1] = byte(v >> 8)
+				off += 2
+			}
+		}
+		return out
+	}
 	for y := 0; y < mapDstH; y++ {
 		iy0, iy1 := y0i[y], y1i[y]
 		wy := yf[y]

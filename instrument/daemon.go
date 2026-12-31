@@ -1168,29 +1168,47 @@ func daemonMain() {
 						yB = frameH
 					}
 					segStart := -1
-					flushSeg := func(a, b2 int) {
-						fb.blit(cv, rect{boxBlit.x0, float64(a), boxBlit.x1, float64(b2)})
+					segX0, segX1 := 0.0, 0.0
+					flushSeg := func(a, b2 int, x0, x1 float64) {
+						fb.blit(cv, rect{x0, float64(a), x1, float64(b2)})
 						copy(lastCanvas[a*rowB:b2*rowB], cv.img.Pix[a*rowB:b2*rowB])
 					}
+					mx0f, mx1f := float64(mapDstX0), float64(mapDstX1)
 					for y := yA; y < yB; y++ {
-						changed := false
-						if mapRefreshed && y >= mapDstY0 && y < mapDstY1 {
-							changed = true
-						} else {
-							p0 := y * rowB
-							changed = !bytes.Equal(cv.img.Pix[p0:p0+rowB], lastCanvas[p0:p0+rowB])
-						}
-						if changed {
-							if segStart < 0 {
-								segStart = y
+						p0 := y * rowB
+						uiChanged := !bytes.Equal(cv.img.Pix[p0:p0+rowB], lastCanvas[p0:p0+rowB])
+						mapDirty := mapRefreshed && y >= mapDstY0 && y < mapDstY1
+						if !uiChanged && !mapDirty {
+							if segStart >= 0 {
+								flushSeg(segStart, y, segX0, segX1)
+								segStart = -1
 							}
-						} else if segStart >= 0 {
-							flushSeg(segStart, y)
-							segStart = -1
+							continue
 						}
+						x0, x1 := boxBlit.x0, boxBlit.x1
+						if !uiChanged {
+							// 画布这一行没变，只有地图底刷新：只刷地图列 [mapDstX0, mapDstX1)，
+							// 左半屏（车模/歌词/胎压…）跟这帧无关，不重写（原来整行全宽刷）。
+							if mx0f > x0 {
+								x0 = mx0f
+							}
+							if mx1f < x1 {
+								x1 = mx1f
+							}
+							if x0 >= x1 {
+								continue
+							}
+						}
+						if segStart >= 0 && x0 == segX0 && x1 == segX1 {
+							continue // 与上一段同宽：直接延伸
+						}
+						if segStart >= 0 {
+							flushSeg(segStart, y, segX0, segX1)
+						}
+						segStart, segX0, segX1 = y, x0, x1
 					}
 					if segStart >= 0 {
-						flushSeg(segStart, yB)
+						flushSeg(segStart, yB, segX0, segX1)
 					}
 				} else {
 					fb.blit(cv, boxBlit)

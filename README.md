@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.21）
+# P7 仪表助手 · 源码（v2.25.22）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.21 的完整源码，对应 APK：`P7仪表助手-2.25.21.apk`（versionCode 286）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.22 的完整源码，对应 APK：`P7仪表助手-2.25.22.apk`（versionCode 287）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -403,6 +403,14 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
     - `drawImg` 缩放结果缓存（灯盘图标 200→48px 只算一次）；`drawImgSub` 1:1 贴图直接
       `draw.Draw`（功率条三条素材不再每帧 CatmullRom 缩放，每帧省约 1MB 临时分配）；
       `drawImgArrow` 对 NRGBA 直读 Pix。
+    - 行级 diff 分两档（v2.25.22）：只有地图底刷新、画布本行没变的行只刷地图列
+      `[mapDstX0, mapDstX1)`（左半屏不重写，原来整行 1880 宽全刷）；画布变了的行仍全宽刷。
+    - `ecDecode565` 4:2:0 快路径（v2.25.22）：权重预成 16.16 定点、CbCr 行基/列索引预计算
+      （原逐像素闭包+switch+4 次 float64 转换）；其它子采样保留原浮点路径。
+    - 行级 diff 分两档（v2.25.22）：只有地图底刷新、画布本行没变的行只刷地图列
+      `[mapDstX0, mapDstX1)`（左半屏不重写，原来整行 1880 宽全刷）；画布变了的行仍全宽刷。
+    - `ecDecode565` 4:2:0 快路径（v2.25.22）：权重预成 16.16 定点、CbCr 行基/列索引预计算
+      （原逐像素闭包+switch+4 次 float64 转换）；其它子采样保留原浮点路径。
     - 主机基准（`instrument/paint_bench_test.go`）：paintFrame 19.8ms → 3.7ms（约 5.3x），
       分配 1MB / 6022 次 → 15KB / 1004 次。等价性回归见 `render_equiv_test.go`。
 
