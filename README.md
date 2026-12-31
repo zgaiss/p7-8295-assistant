@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.4）
+# P7 仪表助手 · 源码（v2.25.6）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.4 的完整源码，对应 APK：`P7仪表助手-2.25.4.apk`（versionCode 269）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.6 的完整源码，对应 APK：`P7仪表助手-2.25.6.apk`（versionCode 271）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -343,6 +343,17 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
 
     - 仪表 daemon 采 `get_host_espeed_limit`（兜底 `get_host_eind_trs_speed`，护栏 10–200），
       `status.json` 增加 `lim`（km/h，0=无）；这就是原厂仪表限速牌的数据源。
+
+17. **歌词三条来源（v2.25.6）**。
+
+    - ① 主通道 `XuiMedia`：`ServiceManager("XuiServiceManager")` → `transact(1)`（token `IXUIService` + `"mediacenter"`）
+      → `IMediaCenter` binder，`19` 当前媒体（歌名/歌手）、`53` 歌词（只认 `type=="lrc"`）、
+      `20` 进度（`[当前秒, 总时长秒]`，950ms 外推平滑）、`18` 播放状态；独立线程 400ms 采样，15s 有数据算在线。
+    - ② 备用 `MediaSession`：原有 `lyricInfo` JSON 里的 `lyricContent`（需要通知使用权）。
+    - ③ 备用 B `LyricsRepo`：前两条都拿不到 LRC 时按歌名+歌手联网搜网易云（`search/get/web` → `song/lyric`），
+      关键词去括号后缀/副标题、按歌手+歌名命中加分、伴奏/cover/原唱/remix 减分、最多试 5 首；
+      成功缓存内存，失败 30 秒退避，同曲不并发。
+    - LRC 解析会丢弃 `//` 注释行和「作词/作曲/编曲/制作人/原唱…」这类制作信息行。
 
 ## 五、目录
 

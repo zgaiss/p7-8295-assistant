@@ -17,7 +17,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 歌词来源：车机音乐 App 把歌词塞进 MediaSession 的自定义元数据里。
+ * 歌词来源（两条通道，按优先级降级）：
+ *   ① 主通道 XuiMedia：直接向车机 XuiService 的 IMediaCenter 要歌名/歌手/LRC/进度（见 XuiMedia.java）；
+ *   ② 备用 MediaSession：车机音乐 App 把歌词塞进 MediaSession 的自定义元数据里；
+ *   ③ 备用 B LyricsRepo：前两条都没 LRC 时按歌名+歌手联网去网易云搜一份（见 LyricsRepo.java）。
  *
  * 参考实现（v1.1.0 LyricListener）的取法：
  *   MediaSessionManager.getActiveSessions(通知监听组件)
@@ -81,6 +84,17 @@ public final class LyricSource {
 
     /** 读一次当前播放状态与歌词 */
     public static void poll(Context ctx) {
+        // ① 主通道：XUI 通道活着且有歌名/歌词时优先用它
+        XuiMedia.start(ctx);
+        if (XuiMedia.ok() && XuiMedia.hasContent()) {
+            try {
+                applyXui();
+                return;
+            } catch (Throwable e) {
+                Log.w(TAG, "XUI 歌词处理失败: " + e);
+            }
+        }
+        // ② 备用：MediaSession
         try {
             MediaSessionManager msm = (MediaSessionManager)
                     ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
@@ -152,11 +166,17 @@ public final class LyricSource {
 
             String lrc = extractLrc(md);
             if (lrc == null || lrc.isEmpty()) {
-                // 有音乐但没有 LRC：清掉旧歌词，保留标题/歌手，仪表画卡+占位。
-                cur = "";
-                next = "";
-                at = System.currentTimeMillis();
-                return;
+                // 备用 B：MediaSession 没带 LRC → 联网找一份；拿到前先清歌词、保留标题/歌手。
+                String cached = LyricsRepo.cached(title, artist);
+                if (cached != null && !cached.isEmpty()) {
+                    lrc = cached;
+                } else {
+                    LyricsRepo.request(title, artist);
+                    cur = "";
+                    next = "";
+                    at = System.currentTimeMillis();
+                    return;
+                }
             }
             List<Line> lines = parse(lrc);
             if (lines.isEmpty()) {
@@ -171,6 +191,45 @@ public final class LyricSource {
             Log.w(TAG, "取歌词失败: " + e);
         }
     }
+
+    /** 主通道结果写入对外字段：标题/歌手/进度/播放态 + 解析 LRC 选当前行 */
+    private static void applyXui() {
+        title = XuiMedia.title();
+        artist = XuiMedia.artist();
+        playing = XuiMedia.playing();
+        long posMs = XuiMedia.positionMs();
+        long dur = XuiMedia.durationMs();
+        if (dur > 0) progress = Math.min(1.0, (double) posMs / dur);
+        String lrc = XuiMedia.lrc();
+        if (lrc.isEmpty()) {
+            // 备用 B：主通道没给 LRC（逐字词/空歌词）→ 按歌名+歌手联网找一份
+            String cached = LyricsRepo.cached(title, artist);
+            if (cached != null && !cached.isEmpty()) {
+                lrc = cached;
+            } else {
+                LyricsRepo.request(title, artist);
+                cur = "";
+                next = "";
+                at = System.currentTimeMillis();
+                return;
+            }
+        }
+        List<Line> lines = parse(lrc);
+        if (lines.isEmpty()) {
+            cur = "";
+            next = "";
+            at = System.currentTimeMillis();
+            return;
+        }
+        pickLine(lines, posMs);
+        at = System.currentTimeMillis();
+    }
+
+    /** 制作信息行：作词/作曲/编曲/制作人 等，不是歌词正文，解析时丢弃 */
+    private static final Pattern P_CREDIT = Pattern.compile(
+            "(?i)^\\s*(作词|作曲|编曲|制作人|原唱|歌手|专辑|演唱|混音|母带|录音|和声|监制|出品人|出品|发行|吉他|贝斯|鼓|键盘|弦乐|钢琴|统筹|企划|策划|文案|设计|OP|SP|ISRC"
+            + "|Lyrics|Lyricist|Composer|Composed|Arranger|Arranged|Produced|Producer|Mixed|Mastering|Mastered"
+            + "|Recorded|Recording|Vocals|Backing|Guitar|Bass|Drums|Piano|Strings|Label|Publisher)\\s*[:：]");
 
     /** 从 metadata 里掏出歌词文本：lyricInfo 是 JSON，里面有 lyricContent */
     private static String extractLrc(MediaMetadata md) {
@@ -209,7 +268,7 @@ public final class LyricSource {
         List<Line> out = new ArrayList<>();
         for (String rawLine : raw.split("\\r?\\n")) {
             String s = rawLine.trim();
-            if (s.isEmpty()) continue;
+            if (s.isEmpty() || s.startsWith("//")) continue;
             Matcher m = P_LRC.matcher(s);
             List<Long> stamps = new ArrayList<>();
             int lastEnd = 0;
@@ -228,6 +287,7 @@ public final class LyricSource {
             }
             String text = s.substring(lastEnd).trim();
             if (stamps.isEmpty() || text.isEmpty()) continue;   // 跳过 [ti:] 之类
+            if (P_CREDIT.matcher(text).find()) continue;        // 跳过作词/作曲等制作信息
             for (Long ms : stamps) out.add(new Line(ms, text));
         }
         // 不用 lambda：编译目标是无 invoke 包的 android.jar，lambda 会找不到 LambdaMetafactory
