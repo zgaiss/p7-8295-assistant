@@ -248,6 +248,13 @@ func (d *bgDev) at(x, y int) (uint8, uint8, uint8, bool) {
 	return uint8(v >> d.rOff), uint8(v >> d.gOff), uint8(v >> d.bOff), true
 }
 
+// rgbAt 直读 fb0 内存取色（不判越界，调用方保证范围合法）
+func (d *bgDev) rgbAt(x, y int) (uint8, uint8, uint8) {
+	p := y*d.lineLen + x*4
+	v := uint32(d.mem[p]) | uint32(d.mem[p+1])<<8 | uint32(d.mem[p+2])<<16 | uint32(d.mem[p+3])<<24
+	return uint8(v >> d.rOff), uint8(v >> d.gOff), uint8(v >> d.bOff)
+}
+
 // mix8 dst 上按 a/255 混入 src
 func mix8(dst, src, a uint8) uint8 {
 	if a == 0 {
@@ -430,6 +437,11 @@ func (d *fbDev) blitOpaqueFull(cv *canvas) {
 
 // blit 把画布上 b 区域写进 fb1；alpha=0 的像素写色键（透明）
 func (d *fbDev) blit(cv *canvas, b rect) {
+	if d.mapPix != nil {
+		// 地图重绘开启：走 blitWithMap 快路径（行级底拷贝 + 只覆盖 UI 像素 + 左缘透明羽化）
+		d.blitWithMap(cv, b)
+		return
+	}
 	b = b.clamp()
 	if b.empty() {
 		return

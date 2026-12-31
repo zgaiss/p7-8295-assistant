@@ -45,35 +45,3 @@ func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte) (minx, miny, maxx, maxy
 	}
 	return minx, miny, maxx, maxy, wrote, true
 }
-
-// mapFeatherProbe 从 fb0 采样地图左缘外侧的背景色（三个点取中位亮度）作为羽化底色：
-// 夜间原厂背景近黑、白天近浅，羽化颜色自动跟着昼夜走。
-func mapFeatherProbe(bg bgPix) {
-	if bg == nil {
-		return
-	}
-	d, ok := bg.(*bgDev)
-	if !ok || d == nil || d.mem == nil {
-		return
-	}
-	xs := mapDstX0 - 10
-	var cols [3][3]uint8
-	var lums [3]int
-	ys := [3]int{240, 360, 480}
-	for i, y := range ys {
-		r, g, b, ok2 := d.at(xs, y)
-		if !ok2 {
-			return
-		}
-		cols[i] = [3]uint8{r, g, b}
-		lums[i] = int(r)*299 + int(g)*587 + int(b)*114
-	}
-	// 中位亮度那个点
-	mi := 1
-	if (lums[0] <= lums[1] && lums[0] >= lums[2]) || (lums[0] >= lums[1] && lums[0] <= lums[2]) {
-		mi = 0
-	} else if (lums[2] <= lums[1] && lums[2] >= lums[0]) || (lums[2] >= lums[1] && lums[2] <= lums[0]) {
-		mi = 2
-	}
-	mapFeatherBase.Store(uint32(cols[mi][0])<<16 | uint32(cols[mi][1])<<8 | uint32(cols[mi][2]))
-}

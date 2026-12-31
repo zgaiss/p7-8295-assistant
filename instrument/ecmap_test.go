@@ -93,7 +93,7 @@ func TestECDecode565(t *testing.T) {
 	if err := jpeg.Encode(&jb, img, &jpeg.Options{Quality: 80}); err != nil {
 		t.Fatal(err)
 	}
-	pix := ecDecode565(jb.Bytes(), 0x0A0C10)
+	pix := ecDecode565(jb.Bytes())
 	if want := mapDstW * mapDstH * 2; len(pix) != want {
 		t.Fatalf("输出 %d 字节，应为 %d", len(pix), want)
 	}

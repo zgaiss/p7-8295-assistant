@@ -48,12 +48,10 @@ const (
 )
 
 // mapFeatherW 地图左缘羽化宽度（px）。原厂地图卡左缘自带约 70~90px 暗角，
-// 新地图铺满后左缘在 x=1235 是硬切；这里放宽一点做 smoothstep 渐隐到底色
-// （底色跟随原厂背景采样，夜≈黑/昼≈浅），左缘更柔和。
+// 新地图铺满后左缘在 x=1235 是硬切；这里放宽到 112px 做「透明羽化」
+// （实现在 mapblit_linux.go 的 blitWithMap：地图色×k + fb0 同坐标色×(1-k)，
+// smoothstep 0→1，左缘自然透出底下的原厂画面，不再用纯色渐隐）。
 const mapFeatherW = 112
-
-// mapFeatherBase 羽化底色（0xRRGGBB），主循环每轮从 fb0 采样（mapFeatherProbe）。
-var mapFeatherBase atomic.Uint32
 
 // mapFrame 一帧已缩放、已打包成 RGB565（与 fb1 同格式）的像素。
 type mapFrame struct {
@@ -77,6 +75,10 @@ func ecMapLoop() {
 	var lastW uint32
 	var seq uint64
 	failN := 0
+	var lastDec time.Time
+	var decN, decWin int
+	var decSumMs int64
+	decStatAt := time.Now()
 	head := make([]byte, 24)
 	for {
 		time.Sleep(60 * time.Millisecond)
@@ -88,6 +90,13 @@ func ecMapLoop() {
 			continue
 		}
 		lastW = w
+		// 限频：660×660 JPEG 解码+缩放很吃 CPU（i.MX6 上还同跑 ECluster/carservice，
+		// 实测开图后系统 load 飙高、主循环掉到 2fps 左右）。原厂小地图 5fps，我们
+		// 最多约每 280ms 解一帧（≈2.5fps）；还没到窗口就跳过（lastW 已更新，w 再
+		// 变化会再进来，到窗口后取当时最新的一帧）。
+		if !lastDec.IsZero() && time.Since(lastDec) < 280*time.Millisecond {
+			continue
+		}
 		ring := int64(binary.LittleEndian.Uint32(head[ecRingOff:]))
 		if ring < 1<<20 {
 			ring = ecRingDefault
@@ -101,9 +110,19 @@ func ecMapLoop() {
 			continue
 		}
 		failN = 0
-		pix := ecDecode565(jpg, mapFeatherBase.Load())
+		t0 := time.Now()
+		pix := ecDecode565(jpg)
 		if pix == nil {
 			continue
+		}
+		decMs := time.Since(t0).Milliseconds()
+		lastDec = time.Now()
+		decN++
+		decSumMs += decMs
+		decWin++
+		if time.Since(decStatAt) > 5*time.Second {
+			log.Printf("ecmap: 近 5s 解码 %d 帧，平均 %dms/帧（本次 %dms）", decWin, decSumMs/int64(decWin), decMs)
+			decWin, decSumMs, decStatAt = 0, 0, time.Now()
 		}
 		seq++
 		ecMapCur.Store(&mapFrame{seq: seq, pix: pix})
@@ -170,7 +189,7 @@ func ecRingRead(f *os.File, ring int64, off int64, n int) ([]byte, error) {
 // 采样：Y 做双线性（放大 ~9% 时路名文字比最近邻干净），CbCr 最近邻（4:2:0 本来
 // 就是半分辨率）；转 RGB 用 canvas.go 里同一套定点表。黑地板（r<8,g<4,b<8 → 8,8,8）
 // 防止暗部被 565 打包成 0 后被硬件色键抠成透明洞。
-func ecDecode565(jpg []byte, featherBase uint32) []byte {
+func ecDecode565(jpg []byte) []byte {
 	img, err := jpeg.Decode(bytes.NewReader(jpg))
 	if err != nil {
 		return nil
@@ -271,9 +290,6 @@ func ecDecode565(jpg []byte, featherBase uint32) []byte {
 	}
 
 	out := make([]byte, mapDstW*mapDstH*2)
-	fbR := float64((featherBase >> 16) & 0xFF)
-	fbG := float64((featherBase >> 8) & 0xFF)
-	fbB := float64(featherBase & 0xFF)
 	Y := src.Y
 	YStride := src.YStride
 	Cb := src.Cb
@@ -316,14 +332,6 @@ func ecDecode565(jpg []byte, featherBase uint32) []byte {
 				b = 0
 			} else if b > 255 {
 				b = 255
-			}
-			if x < mapFeatherW {
-				// 左缘羽化：smoothstep 渐隐到 Sampling 到的原厂背景底色（夜黑/昼浅）
-				t := float64(x) / float64(mapFeatherW)
-				k := t * t * (3 - 2*t)
-				r = int32(float64(r)*k + float64(fbR)*(1-k) + 0.5)
-				g = int32(float64(g)*k + float64(fbG)*(1-k) + 0.5)
-				b = int32(float64(b)*k + float64(fbB)*(1-k) + 0.5)
 			}
 			if r < 8 && g < 4 && b < 8 {
 				r, g, b = 8, 8, 8

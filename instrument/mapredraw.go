@@ -95,3 +95,14 @@ func paintMapUi(cv *canvas) {
 		}
 	}
 }
+
+// mapFeatherK 左缘羽化的 k 值（0..255）：0=完全底（fb0 透明观感），255=纯地图。
+// smoothstep 曲线，x=0 起 0 → mapFeatherW 处 255。blitWithMap 里按 x 取用。
+var mapFeatherK [mapFeatherW]uint8
+
+func init() {
+	for i := 0; i < mapFeatherW; i++ {
+		t := float64(i) / float64(mapFeatherW)
+		mapFeatherK[i] = uint8((t*t*(3-2*t))*255 + 0.5)
+	}
+}

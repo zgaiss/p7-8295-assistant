@@ -1103,7 +1103,6 @@ func daemonMain() {
 		// ---- 地图卡片整块重绘：右侧整块（顶到顶、底到底、右到边） ----
 		// 新帧或刚开启：把 565 地图底整块写进 fb1（blitMapBase），随后把画布上的
 		// UI 叠回地图区；停止/关闭：清掉标记，blit 透明字节写 0 透出原厂画面。
-		mapFeatherProbe(fb.bg) // 地图左缘羽化底色（跟随原厂背景昼夜）
 		mapOn := !hidden && !chargeFull && mapRedrawWanted(cfg2, s) && ecMapLatest() != nil &&
 			!cardYield(now.UnixMilli()) // 切卡后短时间让出原厂画面，等新卡落定
 		mapRefreshed := false

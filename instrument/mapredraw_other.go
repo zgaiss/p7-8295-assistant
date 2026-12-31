@@ -6,6 +6,3 @@ package main
 func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte) (minx, miny, maxx, maxy int, wrote, fast bool) {
 	return 0, 0, 0, 0, false, false
 }
-
-// mapFeatherProbe 非 linux 无 fb0：空实现（底色保持 0=黑）。
-func mapFeatherProbe(bg bgPix) {}
