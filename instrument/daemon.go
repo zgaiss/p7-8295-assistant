@@ -12,6 +12,7 @@ package main
 //   5. restart 文件 → 进程原地 exec 自己（用于升级二进制）
 
 import (
+	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -609,6 +610,7 @@ func daemonMain() {
 	first := true
 	mapBaseOn := false
 	var mapBaseSeq uint64
+	var lastCanvas []byte // 上一屏的 canvas 快照（行级差异 blit 用，仅地图重绘开启时分配）
 	screenOn := screenOnInit
 	tAnim := -1.0
 	lastT := time.Now()
@@ -1135,7 +1137,50 @@ func daemonMain() {
 			} else if !boxBlit.empty() {
 				blitW = int(boxBlit.x1 - boxBlit.x0)
 				blitH = int(boxBlit.y1 - boxBlit.y0)
-				fb.blit(cv, boxBlit)
+				if mapBaseOn {
+					// 行级差异快刷：只 blit 与上一屏不同的行；新地图帧/刚开启时 mapDst
+					// 覆盖整个 y 范围（0..720）→ 全行都刷，等于整屏一次。
+					// 开着地图后每轮全屏 1.37M 像素 blit 要 ~190ms，而其中好多行
+					// 根本没动（左半车模/歌词/胎压等静态内容）。
+					if lastCanvas == nil {
+						lastCanvas = make([]byte, frameH*frameW*4)
+					}
+					rowB := frameW * 4
+					yA, yB := int(boxBlit.y0), int(boxBlit.y1)
+					if yA < 0 {
+						yA = 0
+					}
+					if yB > frameH {
+						yB = frameH
+					}
+					segStart := -1
+					flushSeg := func(a, b2 int) {
+						fb.blit(cv, rect{boxBlit.x0, float64(a), boxBlit.x1, float64(b2)})
+						copy(lastCanvas[a*rowB:b2*rowB], cv.img.Pix[a*rowB:b2*rowB])
+					}
+					for y := yA; y < yB; y++ {
+						changed := false
+						if mapRefreshed && y >= mapDstY0 && y < mapDstY1 {
+							changed = true
+						} else {
+							p0 := y * rowB
+							changed = !bytes.Equal(cv.img.Pix[p0:p0+rowB], lastCanvas[p0:p0+rowB])
+						}
+						if changed {
+							if segStart < 0 {
+								segStart = y
+							}
+						} else if segStart >= 0 {
+							flushSeg(segStart, y)
+							segStart = -1
+						}
+					}
+					if segStart >= 0 {
+						flushSeg(segStart, yB)
+					}
+				} else {
+					fb.blit(cv, boxBlit)
+				}
 			}
 		}
 		tD3 := time.Now()

@@ -19,7 +19,6 @@ import (
 	"encoding/binary"
 	"image"
 	"image/jpeg"
-	"log"
 	"os"
 	"sync/atomic"
 	"time"
@@ -66,9 +65,10 @@ func ecMapLatest() *mapFrame { return ecMapCur.Load() }
 
 // ecMapLoop 后台持续读环缓冲；有新帧就解码+缩放+发布。
 func ecMapLoop() {
+	lg := dbgLog() // 写 /data/p7assist/log/hud.log（log.Printf 默认 stderr 在仪表上看不到）
 	f, err := os.Open(ecPath)
 	if err != nil {
-		log.Printf("ecmap: 打不开 %s（%v），地图重绘不可用", ecPath, err)
+		lg.Printf("ecmap: 打不开 %s（%v），地图重绘不可用", ecPath, err)
 		return
 	}
 	defer f.Close()
@@ -105,7 +105,7 @@ func ecMapLoop() {
 		if jpg == nil {
 			failN++
 			if failN == 1 || failN%300 == 0 {
-				log.Printf("ecmap: 环里没有找到 JPEG 帧（w=%d fail=%d）", w, failN)
+				lg.Printf("ecmap: 环里没有找到 JPEG 帧（w=%d fail=%d）", w, failN)
 			}
 			continue
 		}
@@ -121,7 +121,7 @@ func ecMapLoop() {
 		decSumMs += decMs
 		decWin++
 		if time.Since(decStatAt) > 5*time.Second {
-			log.Printf("ecmap: 近 5s 解码 %d 帧，平均 %dms/帧（本次 %dms）", decWin, decSumMs/int64(decWin), decMs)
+			lg.Printf("ecmap: 近 5s 解码 %d 帧，平均 %dms/帧（本次 %dms）", decWin, decSumMs/int64(decWin), decMs)
 			decWin, decSumMs, decStatAt = 0, 0, time.Now()
 		}
 		seq++

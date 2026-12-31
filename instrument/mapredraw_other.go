@@ -3,6 +3,6 @@
 package main
 
 // bgFastScan 非 linux（主机单测）无 fb0 mmap：返回 fast=false，调用方回落 cv.bg.at。
-func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte) (minx, miny, maxx, maxy int, wrote, fast bool) {
+func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte, thr int, dark bool) (minx, miny, maxx, maxy int, wrote, fast bool) {
 	return 0, 0, 0, 0, false, false
 }

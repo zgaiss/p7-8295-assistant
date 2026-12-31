@@ -2,9 +2,10 @@
 
 package main
 
-// bgFastScan 用 fb0 的 mmap 内存直读扫描 zone 内亮像素并写进画布（px 为 RGBA 预乘）。
+// bgFastScan 用 fb0 的 mmap 内存直读扫描 zone 内的 UI 像素并写进画布（px 为 RGBA 预乘）。
+// dark=false 取亮像素（lum>=thr，夜间）；dark=true 取暗像素（lum<=thr，白天）。
 // 返回值：写入像素的包围盒、是否写过、是否走了快路径（false 时调用方回落 cv.bg.at）。
-func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte) (minx, miny, maxx, maxy int, wrote, fast bool) {
+func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte, thr int, dark bool) (minx, miny, maxx, maxy int, wrote, fast bool) {
 	d, ok := bg.(*bgDev)
 	if !ok || d == nil || d.mem == nil || d.w < frameW || d.h < frameH {
 		return 0, 0, 0, 0, false, false
@@ -20,7 +21,12 @@ func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte) (minx, miny, maxx, maxy
 			}
 			v := uint32(d.mem[p]) | uint32(d.mem[p+1])<<8 | uint32(d.mem[p+2])<<16 | uint32(d.mem[p+3])<<24
 			r, g, b := uint8(v>>d.rOff), uint8(v>>d.gOff), uint8(v>>d.bOff)
-			if (int(r)*299+int(g)*587+int(b)*114)/1000 < z.lum {
+			lm := (int(r)*299 + int(g)*587 + int(b)*114) / 1000
+			if dark {
+				if lm > thr {
+					continue
+				}
+			} else if lm < thr {
 				continue
 			}
 			o := (base + x) * 4

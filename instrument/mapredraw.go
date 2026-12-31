@@ -18,18 +18,20 @@ package main
 
 type mapUiZone struct {
 	x0, y0, x1, y1 int
-	lum            int // 亮度阈值 0..255（Y = (299r+587g+114b)/1000）
+	lum            int // 夜间：亮像素阈值（lum >= lum 才直通）0..255
+	dayLum         int // 白天：暗像素阈值（lum <= dayLum 才直通）——白天原厂是浅底+深字
 }
 
-// 直通区（2027-01-01 实车 bg 截图逐像素量取）：
-//   顶条     y0..60     原厂黑底(亮度≈12) + 警示灯(红(P)≈?), 阈值 30
-//   右下状态条 y655..715 黑底 + 电池图标/22%/WLTP 灰底(≈55)/数字(≈200)/时间, 阈值 40
-//   转向提示卡 y66..170  卡片底 (40,42,46) 亮度≈42、字/图标≈200；阈值 28 抠出整卡
+// 直通区（2027-01-01 实车 bg 截图逐像素量取，夜/昼两份）：
+//   夜间（底黑≈12）：顶条 亮像素≥30；状态条 亮像素≥40（WLTP 灰底≈55/数字≈200）；
+//                    转向卡 亮像素≥28（卡底≈42/字≈200）
+//   白天（底浅≈230）：顶条 暗像素≤170（(P) 红≈124）；状态条 暗像素≤180（字/图标 42~104）；
+//                    转向卡 暗像素≤170（白天地图≈219+，卡/字是深色）
 //   右上 OSD（音量等）：实车确认位置前先留空
 var mapUiZones = []mapUiZone{
-	{mapDstX0, 0, mapDstX1, 60, 30},
-	{1320, 655, mapDstX1, 715, 40},
-	{1370, 66, 1740, 170, 28},
+	{mapDstX0, 0, mapDstX1, 60, 30, 170},
+	{1320, 655, mapDstX1, 715, 40, 180},
+	{1370, 66, 1740, 170, 28, 170},
 }
 
 // mapDstRect 地图铺放矩形（屏幕坐标）。
@@ -43,20 +45,25 @@ func mapRedrawWanted(cfg Config, s snapshot) bool {
 	return cfg.Features.MapRedraw && s.cards.known() && s.cards.R == cardNav
 }
 
-// paintMapUi 把原厂右侧 UI 的亮像素从 fb0 直通到画布（不透明），
-// 暗像素不写 → 由 blit 的透明字节写出地图底。
+// paintMapUi 把原厂右侧 UI 像素从 fb0 直通到画布（不透明），背景像素不写 →
+// 由 blit 的透明字节写出地图底。夜间抠「亮像素」（黑底亮字），白天抠「暗像素」
+// （浅底深字）——两套阈值，见 mapUiZones。
 //
 // fb0 是 32bpp mmap 内存：linux 下由 bgFastScan 直接按下标读（cv.bg.at 每像素
 // 一次接口调用+边界检查，11 万像素在仪表 CPU 上要上百毫秒）；非 linux 或拿不到
 // 内存时回落接口逐像素。
-func paintMapUi(cv *canvas) {
+func paintMapUi(cv *canvas, night bool) {
 	if cv.img == nil || cv.bg == nil {
 		return
 	}
 	W := cv.img.Bounds().Dx()
 	px := cv.img.Pix
 	for _, z := range mapUiZones {
-		minx, miny, maxx, maxy, wrote, fast := bgFastScan(cv.bg, z, W, px)
+		thr, dark := z.lum, false
+		if !night {
+			thr, dark = z.dayLum, true
+		}
+		minx, miny, maxx, maxy, wrote, fast := bgFastScan(cv.bg, z, W, px, thr, dark)
 		if !fast {
 			minx, miny, maxx, maxy = z.x1, z.y1, z.x0, z.y0
 			for y := z.y0; y < z.y1 && y < frameH; y++ {
@@ -66,7 +73,12 @@ func paintMapUi(cv *canvas) {
 					if !ok {
 						continue
 					}
-					if (int(r)*299+int(g)*587+int(b)*114)/1000 < z.lum {
+					lm := (int(r)*299 + int(g)*587 + int(b)*114) / 1000
+					if dark {
+						if lm > thr {
+							continue
+						}
+					} else if lm < thr {
 						continue
 					}
 					o := (base + x) * 4
