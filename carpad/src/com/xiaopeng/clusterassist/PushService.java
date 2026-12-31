@@ -831,7 +831,7 @@ public class PushService extends Service {
 
     /** 判断当前是否夜间：与车机 App 主题共用 NightMode 的同一套逻辑 */
     private boolean isNight() {
-        return NightMode.isNight(this);
+        return NightMode.effectiveNight(this);
     }
 
     private void updateNotification(String text) {

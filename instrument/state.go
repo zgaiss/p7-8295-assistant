@@ -109,6 +109,9 @@ type snapshot struct {
 	gearOK  bool
 	speed   float64
 	speedOK bool
+	// TSR 限速（仪表 ECluster 总线 get_host_espeed_limit，兜底 get_host_eind_trs_speed）
+	spdLim   int
+	spdLimOK bool
 
 	cabin   float64
 	cabinOK bool
