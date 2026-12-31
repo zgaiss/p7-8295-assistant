@@ -294,6 +294,7 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		// 总线 SOC 无条件刷新：它是本车唯一稳定来源，ext 只是补充
 		if socLocOK && socLoc >= 0 && socLoc <= 100 {
 			b.s.soc, b.s.socOK = float64(socLoc), true
+			b.s.socLocVal = float64(socLoc)
 		}
 		// 电池容量自校准（真实可用容量，含衰减）。
 		//

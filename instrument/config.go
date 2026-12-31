@@ -588,6 +588,8 @@ type statusDoc struct {
 	Volt          float64   `json:"volt"`
 	PwrRaw        float64   `json:"pwrRaw"`  // 瞬时功率原始读数（诊断用）
 	SOC           float64   `json:"soc"`
+	SocLoc        float64   `json:"socLoc"` // 诊断：本地总线 socdisp 读到的 SOC
+	SocExt        float64   `json:"socExt"` // 诊断：车机 ext 推来的 SOC（-1=未收到）
 	SOCOK         bool      `json:"socOk"`
 	DynCap        float64   `json:"dynCap"`
 	DynCapOK      bool      `json:"dynCapOk"`
@@ -743,6 +745,10 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	}
 	doc.PwrRaw = s.pwr
 	doc.SOC, doc.SOCOK = s.soc, s.socOK
+	doc.SocLoc, doc.SocExt = s.socLocVal, s.socExtVal
+	if !s.socExtOK {
+		doc.SocExt = -1
+	}
 	doc.DynCap, doc.DynCapOK = s.dynCap, s.dynCapOK
 	doc.DynCap, doc.DynCapOK = s.dynCap, s.dynCapOK
 	doc.ChgRawVolt, doc.ChgRawCur, doc.ChgRawPow = s.chgRawVolt, s.chgRawCur, s.chgRawPow

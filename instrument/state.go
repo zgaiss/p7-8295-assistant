@@ -120,6 +120,10 @@ type snapshot struct {
 	tripOK                            bool
 	odo, soc, rangeKm, outside        float64
 	odoOK, socOK, rangeOK, outsideOK  bool
+	// SOC 两个来源的诊断值（只观测用，不参与计算）：本地总线 socdisp / 车机 ext
+	socLocVal float64
+	socExtVal float64
+	socExtOK  bool
 	avgOK                             bool
 	// 电池容量自校准：车机容量属性平时读 0，只能靠"行程能耗 ÷ SOC 下降"反推。
 	// dynCapOK=true 时 dynCap 就是实测可用容量（kWh，已含衰减）。

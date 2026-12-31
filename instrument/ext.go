@@ -64,11 +64,15 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 	// SOC 缺失时不要清 socOK：车机代理重启/瞬断时 ext 会短暂不带 soc，
 	// 一清就让动态续航"时不时消失"（2026-12-09 车主反馈）。
 	// 失效由本地 socdisp 采集兜底，值一直有。
-	// SOC 主来源是仪表本地总线 socdisp（collectSlow 每 2 秒无条件刷新）。
-	// 车机 ext 的 SOC 只在本地还没有值时兜底：两边虽然都是 1% 分辨率，但更新时刻不同，
-	// 交替写入会让「动态续航」在相邻两档之间来回反复跳（原车能耗本身并不跳）。
-	if ext.SOC != nil && *ext.SOC >= 0 && *ext.SOC <= 100 && !b.s.socOK {
-		b.s.soc, b.s.socOK = *ext.SOC, true
+	if ext.SOC != nil && *ext.SOC >= 0 && *ext.SOC <= 100 {
+		b.s.socExtVal, b.s.socExtOK = *ext.SOC, true
+		// SOC 主来源是仪表本地总线 socdisp（collectSlow 每 2 秒无条件刷新）。
+		// 车机 ext 的 SOC 只在本地还没有值时兜底：两边更新时刻不同（ext 毫秒级随时写、
+		// 本地 2 秒一次），交替写入会让「动态续航」在两个数值之间来回反复跳
+		// （2027-01-01 实拍 50% 电量时 272 ↔ 436 来回跳）。
+		if !b.s.socOK {
+			b.s.soc, b.s.socOK = *ext.SOC, true
+		}
 	}
 	if ext.Range != nil && *ext.Range > 0 {
 		b.s.rangeKm, b.s.rangeOK = *ext.Range, true
