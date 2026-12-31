@@ -524,7 +524,7 @@ func daemonMain() {
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
 	go dumpBusProps(c, lg, false)
-	go perfLoop(stopc)
+	go perfLoop(b, stopc) // 仅 features.perfDebug 打开时采样（关闭不读 /proc /sys），1.5s 一次
 
 	// 信号线程：只更新快照，渲染循环下一帧就会用上
 	go func() {

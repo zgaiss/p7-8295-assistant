@@ -3,7 +3,9 @@ package main
 // 仪表硬件性能采集：CPU / 内存 / 温度 / 进程 RSS，供调试窗口实时显示。
 //
 // 全部读本地 /proc 与 /sys，不涉及车机往返。
-// CPU 需要两次采样算差值，所以独立 goroutine 每 2 秒跑一次；
+// CPU 需要两次采样算差值，所以独立 goroutine 每 1.5 秒跑一次；
+// 只有性能调试开关（features.perfDebug）打开时才真正采样，关闭时该 goroutine
+// 什么都不读（只每 1.5 秒检查一次开关），不占 /proc /sys 开销。
 // 帧率与绘制各段耗时由主循环直接写入（它本来就在统计）。
 
 import (
@@ -55,9 +57,24 @@ func perfSnapshot() perfStat {
 	return perfNow
 }
 
+// perfSampleInterval 性能采集周期：1.5 秒一次。
+// CPU 占用靠两次 /proc/stat 差值算：周期太短差值噪声大，太长窗口读数滞后。
+const perfSampleInterval = 1500 * time.Millisecond
+
 // perfLoop 后台采集 CPU/内存/温度。stop 关掉即返回。
-func perfLoop(stop <-chan struct{}) {
+// 仅在 features.perfDebug 打开时采样；关闭时每 perfSampleInterval 只检查一次开关，
+// 不读 /proc /sys、不更新 perfNow（清掉旧读数与 CPU 基线，重新打开时从新鲜差值算起）。
+func perfLoop(b *box, stop <-chan struct{}) {
 	for {
+		if !perfEnabled(b) {
+			perfReset()
+			select {
+			case <-stop:
+				return
+			case <-time.After(perfSampleInterval):
+				continue
+			}
+		}
 		st := perfReadAll()
 		perfMu.Lock()
 		if st.CPU >= 0 {
@@ -78,9 +95,31 @@ func perfLoop(stop <-chan struct{}) {
 		select {
 		case <-stop:
 			return
-		case <-time.After(2 * time.Second):
+		case <-time.After(perfSampleInterval):
 		}
 	}
+}
+
+// perfEnabled 性能调试开关是否打开（b.cfg 由 daemon 主循环在热加载时更新，这里锁内读）。
+// b 为 nil（单测等）时按打开处理。
+func perfEnabled(b *box) bool {
+	if b == nil {
+		return true
+	}
+	b.mu.Lock()
+	on := b.cfg.Features.PerfDebug
+	b.mu.Unlock()
+	return on
+}
+
+// perfReset 清空性能读数与 CPU 差值基线（开关关闭时调用）。
+// 这样关闭后不再持有任何采集状态，重新打开时首拍 CPU 重新建基线（返回 -1 保持上次值），
+// 不会拿很久以前的 /proc/stat 差值算出一个假的占用率。
+func perfReset() {
+	perfMu.Lock()
+	perfNow = perfStat{GPULoad: -1, GPUMHz: -1}
+	perfCPU = [2]float64{}
+	perfMu.Unlock()
 }
 
 // perfRead 一次完整采样。任一失败返回 0/-1，调用方按"无值"处理。
