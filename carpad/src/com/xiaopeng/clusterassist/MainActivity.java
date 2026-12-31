@@ -507,6 +507,7 @@ public class MainActivity extends Activity {
             if(trafficRows.remove(demoRow))trafficDemo.add(demoRow);
         }
         group(contentRoot,"红绿灯",trafficRows);
+        group(contentRoot,"红绿灯自检",debug,"红绿灯自检");
         group(layout,"原厂弹窗避让",display,"原厂弹窗避让");
         musicTieCard=group(contentRoot,"音乐卡兼容设置",musicTie);
 
@@ -520,7 +521,7 @@ public class MainActivity extends Activity {
 
         LinearLayout diag=sectionPage(12,"诊断与日志","先检查连接和数据，再查看原文。");
         LinearLayout dl=card();navRow(dl,"连接健康",null,17);navRow(dl,"运行日志",null,3);diag.addView(dl);space(diag,12);
-        group(diag,"仪表状态",debug,"仪表状态（status.json，2 秒刷新）");group(diag,"红绿灯自检",debug,"红绿灯自检");
+        group(diag,"仪表状态",debug,"仪表状态（status.json，2 秒刷新）");
         trafficDemoHint=ui.note("如需预览模拟相位，请先开启「红绿灯读秒」。");diag.addView(trafficDemoHint);
         trafficDemoCard=group(diag,"红绿灯模拟",trafficDemo);
         group(diag,"盲区调试",debug,"实验功能");group(diag,"数据来源",debug,"数据来源");
