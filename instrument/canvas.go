@@ -13,6 +13,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
@@ -834,7 +836,14 @@ func (c *canvas) drawImgSub(src image.Image, sx, sy, sw, sh, dx, dy, dw, dh floa
 	if sr.Empty() || dr.Empty() {
 		return
 	}
-	xdraw.CatmullRom.Scale(c.img, dr, src, sr, draw.Over, nil)
+	if sr.Dx() == dr.Dx() && sr.Dy() == dr.Dy() {
+		// 1:1 贴图（功率条素材就是原尺寸叠图）：直接 Over 拷贝。
+		// 原来也走 CatmullRom.Scale——同尺寸时它同样做核卷积 + 每帧分配临时缓冲
+		// （实测每帧约 1MB、加上千次分配），纯属浪费。
+		draw.Draw(c.img, dr, src, sr.Min, draw.Over)
+	} else {
+		xdraw.CatmullRom.Scale(c.img, dr, src, sr, draw.Over, nil)
+	}
 	c.dirty.add(dx, dy, dx+dw, dy+dh)
 }
 
@@ -956,6 +965,14 @@ func (c *canvas) blendPx(x, y int, col color.RGBA, a int) {
 		a = 255
 	}
 	o := c.img.PixOffset(x, y)
+	if a == 255 {
+		// 全不透明：直接覆写（SDF 内部区域/不透明色块走这里，省 4 次乘除）
+		c.img.Pix[o] = col.R
+		c.img.Pix[o+1] = col.G
+		c.img.Pix[o+2] = col.B
+		c.img.Pix[o+3] = 0xFF
+		return
+	}
 	pr := int(col.R) * a / 255
 	pg := int(col.G) * a / 255
 	pb := int(col.B) * a / 255
@@ -980,6 +997,90 @@ func rrSDF(px, py, x0, y0, x1, y1, r float64) float64 {
 	return math.Sqrt(dx*dx+dy*dy) - r
 }
 
+// rrSDFFast 与 rrSDF 等价的快速版：直边带 d 只跟到那条边的距离有关（线性，无 sqrt），
+// 只有四角圆角区域才做 sqrt。rrSDF 里直边带之所以是线性的，是因为 cx/cy 的 clamp
+// 在直边带退化为 dx 或 dy 其一为 0：内部恒为 -r，上/下/左/右外边分别是 y0-py、py-y1、
+// x0-px、px-x1。与 rrSDF 逐位一致（等价性测试对照）。
+func rrSDFFast(px, py, x0, y0, x1, y1, r float64) float64 {
+	if r > (x1-x0)/2 {
+		r = (x1 - x0) / 2
+	}
+	if r > (y1-y0)/2 {
+		r = (y1 - y0) / 2
+	}
+	if px >= x0+r && px <= x1-r {
+		if py < y0+r {
+			return y0 - py
+		}
+		if py > y1-r {
+			return py - y1
+		}
+		return -r
+	}
+	if py >= y0+r && py <= y1-r {
+		if px < x0+r {
+			return x0 - px
+		}
+		if px > x1-r {
+			return px - x1
+		}
+		return -r
+	}
+	cx, cy := px, py
+	if cx < x0+r {
+		cx = x0 + r
+	} else if cx > x1-r {
+		cx = x1 - r
+	}
+	if cy < y0+r {
+		cy = y0 + r
+	} else if cy > y1-r {
+		cy = y1 - r
+	}
+	dx, dy := px-cx, py-cy
+	return math.Sqrt(dx*dx+dy*dy) - r
+}
+
+// roundRectInnerX 第 y 行里「距圆角矩形边界至少 s 像素」的内部区间 [ia, ib]（像素索引，
+// 像素中心 = x+0.5）。返回 ok=false 表示该行没有这样的区间。
+//
+// 用途：fill 类（s=1）这些像素的 SDF 距离 d ≤ -1、覆盖率必为 1，可直接整块填色，
+// 不必逐像素算 sqrt；stroke 类（s=w+1）d ≤ -(w+1) 时覆盖率必为 0，可整段跳过。
+// 只化简内区，边界与圆角区域仍走 SDF，结果与逐像素算法一致。
+func roundRectInnerX(y int, x0, y0, x1, y1, r, s float64) (int, int, bool) {
+	if x1 <= x0 || y1 <= y0 || s < 1 {
+		return 0, 0, false
+	}
+	rr := r
+	if hw := (x1 - x0) / 2; rr > hw { // 与 rrSDF 的截断规则一致
+		rr = hw
+	}
+	if hh := (y1 - y0) / 2; rr > hh {
+		rr = hh
+	}
+	if rr < s {
+		// 圆角比内缩量还小（含 r=0 直角）：rrSDF 内部距离是 -r 而非到边距离，
+		// 不满足「d ≤ -s」，整行交回逐像素 SDF。
+		return 0, 0, false
+	}
+	py := float64(y) + 0.5
+	if py < y0+s || py > y1-s {
+		return 0, 0, false
+	}
+	var xa, xb float64
+	if py >= y0+rr && py <= y1-rr {
+		xa, xb = x0+s, x1-s // 直边带：整行宽度内缩 s
+	} else {
+		xa, xb = x0+rr, x1-rr // 圆角带：只有两侧圆心之间才保证 d ≤ -s
+	}
+	ia := int(math.Ceil(xa - 0.5))
+	ib := int(math.Floor(xb - 0.5))
+	if ia > ib {
+		return 0, 0, false
+	}
+	return ia, ib, true
+}
+
 // fillRoundRectAA 抗锯齿填充圆角矩形（r = 宽/2 时就是一个圆）
 func (c *canvas) fillRoundRectAA(x0, y0, x1, y1, r float64, col color.RGBA) {
 	if x1 <= x0 || y1 <= y0 {
@@ -989,15 +1090,21 @@ func (c *canvas) fillRoundRectAA(x0, y0, x1, y1, r float64, col color.RGBA) {
 	ix1, iy1 := int(math.Ceil(x1+1)), int(math.Ceil(y1+1))
 	b := c.img.Bounds()
 	ca := int(col.A)
+	noClip := !c.clipOn
 	for y := iy0; y <= iy1; y++ {
 		if y < b.Min.Y || y >= b.Max.Y {
 			continue
 		}
+		cxa, cxb, hasCore := roundRectInnerX(y, x0, y0, x1, y1, r, 1)
 		for x := ix0; x <= ix1; x++ {
 			if x < b.Min.X || x >= b.Max.X {
 				continue
 			}
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+			if noClip && hasCore && x >= cxa && x <= cxb {
+				c.blendPx(x, y, col, ca) // 内部像素覆盖率恒为 1，免 SDF
+				continue
+			}
+			d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
 			cov := 0.5 - d // d<=-0.5 全覆盖，d>=0.5 全透明
 			if cov <= 0 {
 				continue
@@ -1040,11 +1147,17 @@ func (c *canvas) fillRoundRectVGrad(x0, y0, x1, y1, r float64, top, bottom color
 			uint8(float64(top.A) + (float64(bottom.A)-float64(top.A))*t),
 		}
 		ca := int(col.A)
+		noClip := !c.clipOn
+		cxa, cxb, hasCore := roundRectInnerX(y, x0, y0, x1, y1, r, 1)
 		for x := ix0; x <= ix1; x++ {
 			if x < b.Min.X || x >= b.Max.X {
 				continue
 			}
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+			if noClip && hasCore && x >= cxa && x <= cxb {
+				c.blendPx(x, y, col, ca) // 内部像素覆盖率恒为 1，免 SDF
+				continue
+			}
+			d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
 			cov := 0.5 - d
 			if cov <= 0 {
 				continue
@@ -1067,15 +1180,21 @@ func (c *canvas) strokeRoundRectAA(x0, y0, x1, y1, r, w float64, col color.RGBA)
 	ix1, iy1 := int(math.Ceil(x1+1)), int(math.Ceil(y1+1))
 	b := c.img.Bounds()
 	ca := int(col.A)
+	noClip := !c.clipOn
 	for y := iy0; y <= iy1; y++ {
 		if y < b.Min.Y || y >= b.Max.Y {
 			continue
 		}
+		// 环带只有距边界 w+1 以内才可能有覆盖，内部整段跳过（免 SDF）
+		sxa, sxb, hasSkip := roundRectInnerX(y, x0, y0, x1, y1, r, w+1)
 		for x := ix0; x <= ix1; x++ {
 			if x < b.Min.X || x >= b.Max.X {
 				continue
 			}
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+			if noClip && hasSkip && x >= sxa && x <= sxb {
+				continue
+			}
+			d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
 			// 环带：-w <= d <= 0；两侧各留 0.5px 渐变
 			cov := math.Min(-d, d+w) + 0.5
 			if cov <= 0 {
@@ -1288,10 +1407,57 @@ func (c *canvas) drawImg(src image.Image, x, y, w, h float64) {
 		// 仪表上全屏（1920×720）跑 CatmullRom 每帧要重采样 138 万像素，
 		// 实测会把守护进程拖死，所以充电动画改成离线预渲染成整屏，这里只拷贝。
 		draw.Draw(c.img, dr, src, b.Min, draw.Over)
+	} else if sc := imgScaledCache(src, dr.Dx(), dr.Dy()); sc != nil {
+		// 缩放结果按 (src, 目标尺寸) 缓存：红绿灯灯盘图标每帧都要 200px→48px 重采样，
+		// CatmullRom 每次还分配临时缓冲；缓存后每帧只做一次 Over 拷贝。
+		draw.Draw(c.img, dr, sc, image.Point{}, draw.Over)
 	} else {
 		xdraw.CatmullRom.Scale(c.img, dr, src, b, draw.Over, nil)
 	}
 	c.dirty.add(x, y, x+w, y+h)
+}
+
+// ---------- 图像缩放缓存 ----------
+
+type imgScaleKey struct {
+	src  image.Image
+	w, h int
+}
+
+var (
+	imgScaleMu    sync.Mutex
+	imgScaleCache = map[imgScaleKey]*image.NRGBA{}
+	imgScaleCap   = 64 // 上限：样式/缩放变化时清空重来，防无限涨
+)
+
+// imgScaledCache 把 src 用 CatmullRom 缩到 w×h 并缓存结果（NRGBA）。
+// src 动态类型不可比较（不能当 map key）时返回 nil，调用方回落直接缩放。
+func imgScaledCache(src image.Image, w, h int) *image.NRGBA {
+	if w <= 0 || h <= 0 || !imgComparable(src) {
+		return nil
+	}
+	k := imgScaleKey{src, w, h}
+	imgScaleMu.Lock()
+	if im, ok := imgScaleCache[k]; ok {
+		imgScaleMu.Unlock()
+		return im
+	}
+	imgScaleMu.Unlock()
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	imgScaleMu.Lock()
+	if len(imgScaleCache) >= imgScaleCap {
+		imgScaleCache = map[imgScaleKey]*image.NRGBA{}
+	}
+	imgScaleCache[k] = dst
+	imgScaleMu.Unlock()
+	return dst
+}
+
+// imgComparable 图像实现能不能当 map key（标准库都是指针类型，可比较）。
+func imgComparable(im image.Image) bool {
+	t := reflect.TypeOf(im)
+	return t != nil && t.Comparable()
 }
 
 // drawImgArrow 只把 src 里的「白色箭头」剪影涂成 col，彩色圆盘部分不参与。
@@ -1313,11 +1479,26 @@ func (c *canvas) drawImgArrow(src image.Image, x, y, w, h float64, col color.RGB
 	dw, dh := float64(dr.Dx()), float64(dr.Dy())
 	ca := int(col.A)
 	const whiteCut = 0x90 // 三通道最小值的下限（8bit）
+	nrgba, _ := src.(*image.NRGBA) // 灯盘图标就是 NRGBA：直读 Pix，免每像素 At 接口
 	for py := 0; py < dr.Dy(); py++ {
 		sy := b.Min.Y + int((float64(py)+0.5)*sh/dh)
 		for px := 0; px < dr.Dx(); px++ {
 			sx := b.Min.X + int((float64(px)+0.5)*sw/dw)
-			sr, sg, sb, sa := src.At(sx, sy).RGBA()
+			var sr, sg, sb, sa uint32
+			if nrgba != nil {
+				// 与 color.NRGBA.RGBA() 同样的换算（8bit → 预乘 16bit）
+				o := nrgba.PixOffset(sx, sy)
+				a8 := uint32(nrgba.Pix[o+3])
+				if a8 == 0 {
+					continue
+				}
+				sa = a8 * 0x101
+				sr = uint32(nrgba.Pix[o]) * 0x101 * a8 / 0xff
+				sg = uint32(nrgba.Pix[o+1]) * 0x101 * a8 / 0xff
+				sb = uint32(nrgba.Pix[o+2]) * 0x101 * a8 / 0xff
+			} else {
+				sr, sg, sb, sa = src.At(sx, sy).RGBA()
+			}
 			if sa == 0 {
 				continue
 			}

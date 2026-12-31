@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.20）
+# P7 仪表助手 · 源码（v2.25.21）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.20 的完整源码，对应 APK：`P7仪表助手-2.25.20.apk`（versionCode 285）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.21 的完整源码，对应 APK：`P7仪表助手-2.25.21.apk`（versionCode 286）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -390,6 +390,31 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       「ecmap: 近 5s 解码 N 帧，平均 Xms/帧」到 hud.log 好观察 CPU 成本。
     - 切卡避让（v2.25.16）：`wakeCardRead` 记录切卡事件时刻，`cardYield` 在 900ms 内让出原厂画面
       （地图/直通 UI 都不画、清地图区），等新卡状态落定再决定是否接管；切到非地图卡则保持让出。
+
+
+20. **渲染性能优化（v2.25.21）**。
+
+    - 圆角矩形 SDF：内部「距边界 ≥1px」的像素覆盖率恒为 1，跳过 `rrSDF` 直接填色
+      （`roundRectInnerX`；圆角比内缩量小时自动回退逐像素）；描边内部环带外（距边界 w+1 以上）
+      整段跳过。直边带用线性距离（`rrSDFFast`，无 sqrt），仅四角圆角区算 sqrt。
+    - `blendPx` 全不透明快路径（直接覆写 4 字节）；`dither565` 改 64×256 查表。
+    - `fillRoundRectBgAA`（歌词/音乐卡底色）：底图静态，整帧插值+抖动表 lazily 展开
+      （`bgGrid.fullTable`，frameW×frameH×3 ≈ 4.1MB）；内部像素直接拷字节，边缘仍 SDF 混合。
+    - `drawImg` 缩放结果缓存（灯盘图标 200→48px 只算一次）；`drawImgSub` 1:1 贴图直接
+      `draw.Draw`（功率条三条素材不再每帧 CatmullRom 缩放，每帧省约 1MB 临时分配）；
+      `drawImgArrow` 对 NRGBA 直读 Pix。
+    - 主机基准（`instrument/paint_bench_test.go`）：paintFrame 19.8ms → 3.7ms（约 5.3x），
+      分配 1MB / 6022 次 → 15KB / 1004 次。等价性回归见 `render_equiv_test.go`。
+
+21. **非 P 档停掉充电相关（v2.25.21）**。
+
+    - `collectChargeLoop`：非 P 档（gear != 4；挡位读不到仍按驻车处理）不做充电采样——
+      不跑每秒一次的 DBus 轻探针（`readChargeProbe` 4 个状态量）、不做整页采集；
+      离开 P 档时复位去抖/让出状态（`chgOnDeb`/`chgOnLast`/`chgBlind`/`chgS`/`pageOn`），
+      回 P 档后重新判定（进 2 轮去抖后恢复充电页）。
+    - 充电动画（视频播放器 `wantVideo`）、充电页绘制（`paintFrame`/`paintCharge`）、
+      车机帧采集 `pollChgFrame`、整页写屏 `chargeFull`、充电让出 `hold` 全部要求 P 档；
+      挂 D/N 时播放器退出（5 秒冷却），回到 P 档充电中自动恢复。
 
 ## 五、目录
 

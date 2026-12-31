@@ -33,6 +33,82 @@ type bgPix interface {
 type bgGrid struct {
 	w, h int
 	rgb  []byte
+
+	// table 整帧展开表（frameW*frameH*3 字节）：把双线性插值 + Bayer 抖动的结果
+	// 一次算好缓存起来，fillRoundRectBgAA 内部像素直接查表拷贝。底图色值表是静态
+	// 数据，表只跟 (variant, night) 有关，首次用到时展开一次（约 4.1MB）。
+	once  sync.Once
+	table []byte
+}
+
+// buildTable 展开整帧颜色表（公式与逐像素 fillRoundRectBgAA 完全相同：双线性插值
+// 后 uint8(v+0.5)，再按绝对坐标做 dither565）。
+func (g *bgGrid) buildTable() {
+	if g == nil || len(g.rgb) < g.w*g.h*3 || g.w <= 0 || g.h <= 0 {
+		return
+	}
+	tbl := make([]byte, frameW*frameH*3)
+	gw := float64(g.w) / float64(frameW)
+	gh := float64(g.h) / float64(frameH)
+	gx0 := make([]int, frameW)
+	gx1 := make([]int, frameW)
+	tx := make([]float64, frameW)
+	for x := 0; x < frameW; x++ {
+		fx := (float64(x)+0.5)*gw - 0.5
+		if fx < 0 {
+			fx = 0
+		} else if fx > float64(g.w-1) {
+			fx = float64(g.w - 1)
+		}
+		a := int(fx)
+		b := a + 1
+		if b > g.w-1 {
+			b = g.w - 1
+		}
+		gx0[x], gx1[x], tx[x] = a, b, fx-float64(a)
+	}
+	for y := 0; y < frameH; y++ {
+		fy := (float64(y)+0.5)*gh - 0.5
+		if fy < 0 {
+			fy = 0
+		} else if fy > float64(g.h-1) {
+			fy = float64(g.h - 1)
+		}
+		gy0 := int(fy)
+		ty := fy - float64(gy0)
+		gy1 := gy0 + 1
+		if gy1 > g.h-1 {
+			gy1 = g.h - 1
+		}
+		u := 1 - ty
+		base := y * frameW * 3
+		for x := 0; x < frameW; x++ {
+			o00 := (gy0*g.w + gx0[x]) * 3
+			o10 := (gy0*g.w + gx1[x]) * 3
+			o01 := (gy1*g.w + gx0[x]) * 3
+			o11 := (gy1*g.w + gx1[x]) * 3
+			t := tx[x]
+			tx1 := 1 - t
+			r := uint8((float64(g.rgb[o00])*tx1+float64(g.rgb[o10])*t)*u+
+				(float64(g.rgb[o01])*tx1+float64(g.rgb[o11])*t)*ty+0.5)
+			gg := uint8((float64(g.rgb[o00+1])*tx1+float64(g.rgb[o10+1])*t)*u+
+				(float64(g.rgb[o01+1])*tx1+float64(g.rgb[o11+1])*t)*ty+0.5)
+			bb := uint8((float64(g.rgb[o00+2])*tx1+float64(g.rgb[o10+2])*t)*u+
+				(float64(g.rgb[o01+2])*tx1+float64(g.rgb[o11+2])*t)*ty+0.5)
+			col := dither565(color.RGBA{R: r, G: gg, B: bb, A: 255}, x, y)
+			o := base + x*3
+			tbl[o] = col.R
+			tbl[o+1] = col.G
+			tbl[o+2] = col.B
+		}
+	}
+	g.table = tbl
+}
+
+// fullTable 取整帧颜色表（首次调用时展开）。
+func (g *bgGrid) fullTable() []byte {
+	g.once.Do(g.buildTable)
+	return g.table
 }
 
 var (
@@ -171,8 +247,15 @@ func bgVariantPick(bg bgPix, x0, x1, ymid int, night bool) int {
 
 // fillRoundRectBgAA 用底图色值表填充圆角矩形（不透明），边缘按 SDF 算覆盖率。
 // 返回 false 表示拿不到色值表，调用方应退回固定色。
+//
+// 内部像素（距边界 ≥1px）直接查整帧表（已含插值+抖动）拷字节；只有边缘/圆角环带
+// 按 SDF 逐像素混合，色彩与原逐像素算法一致。
 func (c *canvas) fillRoundRectBgAA(x0, y0, x1, y1, r float64, g *bgGrid) bool {
 	if g == nil || x1 <= x0 || y1 <= y0 {
+		return false
+	}
+	tbl := g.fullTable()
+	if tbl == nil {
 		return false
 	}
 	ix0, iy0 := int(math.Floor(x0-1)), int(math.Floor(y0-1))
@@ -185,82 +268,113 @@ func (c *canvas) fillRoundRectBgAA(x0, y0, x1, y1, r float64, g *bgGrid) bool {
 	if ix1 < ix0 || iy1 < iy0 {
 		return false
 	}
-	// 横向的插值位置与行无关，先算好，内层循环只剩两次线性插值
-	n := ix1 - ix0 + 1
-	col := make([]color.RGBA, n)
-	gw := float64(g.w) / float64(frameW)
-	gh := float64(g.h) / float64(frameH)
-	for i := 0; i < n; i++ {
-		col[i].A = 0
-	}
+	noClip := !c.clipOn
+	pix := c.img.Pix
 	for y := iy0; y <= iy1; y++ {
-		// 先按行算好这一行的纵向混合权重
-		fy := (float64(y)+0.5)*gh - 0.5
-		if fy < 0 {
-			fy = 0
-		} else if fy > float64(g.h-1) {
-			fy = float64(g.h - 1)
-		}
-		gy0 := int(fy)
-		ty := fy - float64(gy0)
-		gy1 := gy0 + 1
-		if gy1 > g.h-1 {
-			gy1 = g.h - 1
-		}
-		for i := 0; i < n; i++ {
-			fx := (float64(ix0+i)+0.5)*gw - 0.5
-			if fx < 0 {
-				fx = 0
-			} else if fx > float64(g.w-1) {
-				fx = float64(g.w - 1)
+		cxa, cxb, hasCore := roundRectInnerX(y, x0, y0, x1, y1, r, 1)
+		if noClip && hasCore {
+			if cxa < ix0 {
+				cxa = ix0
 			}
-			gx0 := int(fx)
-			tx := fx - float64(gx0)
-			gx1 := gx0 + 1
-			if gx1 > g.w-1 {
-				gx1 = g.w - 1
+			if cxb > ix1 {
+				cxb = ix1
 			}
-			o00 := (gy0*g.w + gx0) * 3
-			o10 := (gy0*g.w + gx1) * 3
-			o01 := (gy1*g.w + gx0) * 3
-			o11 := (gy1*g.w + gx1) * 3
-			for c := 0; c < 3; c++ {
-				a := float64(g.rgb[o00+c])*(1-tx) + float64(g.rgb[o10+c])*tx
-				bb := float64(g.rgb[o01+c])*(1-tx) + float64(g.rgb[o11+c])*tx
-				v := a*(1-ty) + bb*ty
-				switch c {
-				case 0:
-					col[i].R = uint8(v + 0.5)
-				case 1:
-					col[i].G = uint8(v + 0.5)
-				default:
-					col[i].B = uint8(v + 0.5)
+			if cxa <= cxb {
+				// 左侧边缘 / 圆角带
+				for x := ix0; x < cxa; x++ {
+					c.bgAAEdge(x, y, x0, y0, x1, y1, r, g, tbl)
 				}
-			}
-			col[i].A = 0xFF
-		}
-		for x := ix0; x <= ix1; x++ {
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
-			cov := 0.5 - d
-			if cov <= 0 {
+				// 内部整段：查表直接写像素（表里已是抖动后的颜色，a=255）
+				do := c.img.PixOffset(cxa, y)
+				so := (y*frameW + cxa) * 3
+				for x := cxa; x <= cxb; x++ {
+					pix[do] = tbl[so]
+					pix[do+1] = tbl[so+1]
+					pix[do+2] = tbl[so+2]
+					pix[do+3] = 0xFF
+					do += 4
+					so += 3
+				}
+				// 右侧边缘 / 圆角带
+				for x := cxb + 1; x <= ix1; x++ {
+					c.bgAAEdge(x, y, x0, y0, x1, y1, r, g, tbl)
+				}
 				continue
 			}
-			if cov > 1 {
-				cov = 1
-			}
-			px := col[x-ix0]
-			// 内部像素走抖动：把"落在两个 565 码值之间"的那部分按 Bayer 比例
-			// 拆成两种像素，空间平均回到原色值。否则 5bit 的 8 级步长会在平缓
-			// 渐变上留下一道道色阶带（夜间底图只有 11 级振幅，正好跨一道台阶）。
-			// 边缘像素（cov<1）保持平滑的原色值，交给抗锯齿混合，不抖动。
-			if cov >= 0.999 {
-				px = dither565(px, x, y)
-			}
-			c.blendPx(x, y, px, int(cov*255))
+		}
+		for x := ix0; x <= ix1; x++ {
+			c.bgAAEdge(x, y, x0, y0, x1, y1, r, g, tbl)
 		}
 	}
 	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
 	return true
+}
+
+// bgAAEdge 圆角矩形边缘/圆角像素：SDF 覆盖率 + 底图原色（覆盖率 1 的用表里抖动后的色）。
+func (c *canvas) bgAAEdge(x, y int, x0, y0, x1, y1, r float64, g *bgGrid, tbl []byte) {
+	d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+	cov := 0.5 - d
+	if cov <= 0 {
+		return
+	}
+	if cov > 1 {
+		cov = 1
+	}
+	var px color.RGBA
+	if cov >= 0.999 {
+		o := (y*frameW + x) * 3
+		px = color.RGBA{R: tbl[o], G: tbl[o+1], B: tbl[o+2], A: 255}
+	} else {
+		pr, pg, pb, ok := bgAAAt(g, x, y)
+		if !ok {
+			return
+		}
+		px = color.RGBA{R: pr, G: pg, B: pb, A: 255}
+	}
+	c.blendPx(x, y, px, int(cov*255))
+}
+
+// bgAAAt 底图在像素 (x,y) 处的原色（bgAAEdge 边缘混合用）。公式与 buildTable
+// 和旧逐像素实现一致（gw/gh 乘法系数，不是 g.at 的 乘法再除法——浮点舍入不同
+// 会让边缘像素偏 1，进而改变 dither 结果）。
+func bgAAAt(g *bgGrid, x, y int) (uint8, uint8, uint8, bool) {
+	if g == nil || len(g.rgb) == 0 {
+		return 0, 0, 0, false
+	}
+	gw := float64(g.w) / float64(frameW)
+	gh := float64(g.h) / float64(frameH)
+	fx := (float64(x)+0.5)*gw - 0.5
+	if fx < 0 {
+		fx = 0
+	} else if fx > float64(g.w-1) {
+		fx = float64(g.w - 1)
+	}
+	fy := (float64(y)+0.5)*gh - 0.5
+	if fy < 0 {
+		fy = 0
+	} else if fy > float64(g.h-1) {
+		fy = float64(g.h - 1)
+	}
+	gx0, gy0 := int(fx), int(fy)
+	tx, ty := fx-float64(gx0), fy-float64(gy0)
+	gx1, gy1 := gx0+1, gy0+1
+	if gx1 > g.w-1 {
+		gx1 = g.w - 1
+	}
+	if gy1 > g.h-1 {
+		gy1 = g.h - 1
+	}
+	o00 := (gy0*g.w + gx0) * 3
+	o10 := (gy0*g.w + gx1) * 3
+	o01 := (gy1*g.w + gx0) * 3
+	o11 := (gy1*g.w + gx1) * 3
+	var out [3]uint8
+	for c := 0; c < 3; c++ {
+		a := float64(g.rgb[o00+c])*(1-tx) + float64(g.rgb[o10+c])*tx
+		b := float64(g.rgb[o01+c])*(1-tx) + float64(g.rgb[o11+c])*tx
+		out[c] = uint8(a*(1-ty) + b*ty + 0.5)
+	}
+	return out[0], out[1], out[2], true
 }
 
 func maxInt(a, b int) int {	if a > b {

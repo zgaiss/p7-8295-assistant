@@ -850,10 +850,13 @@ func daemonMain() {
 		// 必须在本轮任何 fb1 操作之前定性——包括下面的几何自愈、applyOn、blit，
 		// 否则会把播放器刚设好的 fb1 mode / 层状态顶掉，两边互相打断。
 		bs := b.snap()
-		// 视频模式的进入条件：真充电，或用户主动打开「充电页调试」。
+		// 充电动画/充电页只在 P 档（驻车）运行：挂 D/N/S 等行驶挡不播视频、不画充电页、
+		// 不采帧；挡位读不到时沿用主循环约定「按驻车处理」（park 缺省 true）。
+		parkNow := !bs.gearOK || bs.gear == 4
+		// 视频模式的进入条件：P 档 且（真充电，或用户主动打开「充电页调试」）。
 		// 调试必须走视频——当前实现就是本地播放器播 charge.pack，调试静态页没有意义
 		// （用户 2026-11-19 明确指出）。文字层由 chargeView 提供，调试时会用演示数据。
-		chgOnNow := (cfg2.Features.ChargePage && bs.chg.pageOn) || cfg2.Features.ChargeDebug
+		chgOnNow := parkNow && ((cfg2.Features.ChargePage && bs.chg.pageOn) || cfg2.Features.ChargeDebug)
 		gearHiddenNow := bs.gearOK && bs.gear == 3
 		wantVideo := cfg2.Enabled && chgOnNow && !gearHiddenNow && videoUsable(dir)
 		// 会话状态机（Issue #7）：进入要满足冷却，退出立即生效但设 5s 冷却。
@@ -923,6 +926,10 @@ func daemonMain() {
 		chgDet := b.chargeHold()
 		hold := resolveHold(cfg2, chgDet, lastForce)
 		if cfg2.Features.ChargePage || cfg2.Features.ChargeDebug {
+			hold = false
+		}
+		if !parkNow {
+			// 非 P 档不让出屏幕：原厂充电页只在驻车充电时出现，行驶中让出没有意义。
 			hold = false
 		}
 
@@ -1050,8 +1057,8 @@ func daemonMain() {
 		lastT = now
 		tAnim = stepT(tAnim, target, dt, cfg2.Zoom.Ms)
 
-		// 收车机投过来的充电动画帧（一个 stat 的开销；有变化才解码）
-		if (cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug {
+		// 收车机投过来的充电动画帧（一个 stat 的开销；有变化才解码）；只在 P 档。
+		if park && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug) {
 			pollChgFrame(dir)
 		}
 
@@ -1059,7 +1066,7 @@ func daemonMain() {
 		// 仪表全屏重绘一次要 300~450ms，如果被 30fps 的 ticker 一直拖着画，
 		// 整个界面（数字、警示）都会跟着卡；改成"有新帧/数据变了才重绘"之后，
 		// 空闲时几乎不占 CPU，观感才正常。
-		if !hidden && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug) {
+		if !hidden && park && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug) {
 			sig := chargeDrawSig(cfg2, s, tAnim)
 			if chargeActive && sig == lastChargeSig {
 				continue
@@ -1095,7 +1102,7 @@ func daemonMain() {
 		chargeFull := false
 		if !hidden {
 			// 充电页是整屏不透明画面：标记出来，上屏走整块写快路径
-			chargeFull = (cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug
+			chargeFull = park && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug)
 			paintFrame(cv, cfg2, s, park, tAnim, night)
 			drawn = !cv.dirty.empty()
 		}
