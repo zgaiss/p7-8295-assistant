@@ -98,6 +98,21 @@ func TestExpireExtKeepsNight(t *testing.T) {
 	}
 }
 
+func TestExpireExtKeepsBusSOC(t *testing.T) {
+	cfg := defaultConfig()
+	b := &box{}
+	// collectSlow 从仪表本地总线 socdisp 写入的 SOC 是动态续航的主来源
+	b.s.soc, b.s.socOK = 80, true
+	b.s.avg100, b.s.avg100OK = 13.8, true
+	b.expireExt(cfg)
+	if !b.s.socOK || b.s.soc != 80 {
+		t.Fatalf("ext 过期不应清本地总线 SOC: ok=%v soc=%v", b.s.socOK, b.s.soc)
+	}
+	if b.s.avg100OK {
+		t.Fatal("ext 过期应清掉车机 avg100（回退仪表平均能耗）")
+	}
+}
+
 func TestApplyExtAgeTLCountdown(t *testing.T) {
 	cfg := defaultConfig()
 	b := &box{}

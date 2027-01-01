@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.49）
+# P7 仪表助手 · 源码（v2.25.50）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.49 的完整源码，对应 APK：`P7仪表助手-2.25.49.apk`（versionCode 314）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.50 的完整源码，对应 APK：`P7仪表助手-2.25.50.apk`（versionCode 315）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -406,6 +406,11 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
       ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
       标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 修动态续航断数据桥后闪烁（v2.25.50）：
+      - `expireExt` 不再清 `socOK`：SOC 主来源是仪表本地总线 socdisp（collectSlow 每 2s
+        刷新），车机 ext 只是兜底。此前 watchExt 每 50ms 调 expireExt 把 socOK 清零、
+        2s 后本地才补回 → 动态续航在可用/不可用之间抖动（每 2s 闪一下）。
+      - 车机 avg100 过期仍清 → 仍会正常回退仪表平均能耗。
     - 动态续航能耗数据源两档切换（v2.25.49）：
       - 「更多显示 → 动态续航」新增一行两档滑块：仪表平均能耗（默认，本地总线）
         / 车机近百公里平均能耗（PowerCenter getConsumptionAverage_100，与车控

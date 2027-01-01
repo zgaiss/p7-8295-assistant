@@ -140,7 +140,10 @@ func (b *box) expireExt(cfg Config) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
-	b.s.odoOK, b.s.socOK, b.s.rangeOK, b.s.outsideOK = false, false, false, false
+	b.s.odoOK, b.s.rangeOK, b.s.outsideOK = false, false, false
+	// socOK 不清：SOC 主来源是仪表本地总线 socdisp（collectSlow 每 2 秒刷新，见 daemon.go），
+	// 车机 ext 只是兜底。在这里清会被 watchExt 的 50ms 循环反复清零、而本地 2 秒才补一次，
+	// 表现为断数据桥后动态续航每 2 秒闪一下（实车反馈）。
 	b.s.avg100OK = false
 	if cfg.BSDSrc != "bus" { // 车机不再推 ext 时清掉盲区，避免圆弧一直亮着
 		b.s.bsdL, b.s.bsdR = false, false
