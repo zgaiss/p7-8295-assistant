@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.28）
+# P7 仪表助手 · 源码（v2.25.29）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.28 的完整源码，对应 APK：`P7仪表助手-2.25.28.apk`（versionCode 293）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.29 的完整源码，对应 APK：`P7仪表助手-2.25.29.apk`（versionCode 294）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -401,6 +401,16 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       - 地图区上屏 `blitMapReady`：按行成品帧 memcpy + 只在当前脏区 nd 内叠 UI，单遍写 fb1；
         左半屏与地图区按 `mapSplitX=1234` 分域做行级差异，左侧数字刷新不再重扫整行 1920px。
       - `ecMapActive`：只有开关开 + 右卡地图 + 非充电页/倒挡时才解码，不显示地图时不再白占一个核。
+    - 修复 tile 脏区残留（v2.25.29）：`canvas.beginFrame` 清掉上一帧绘制区后误把
+      `tiles` 位图也清空，被清区域不进入本帧行级 diff → 上屏侧跳过这些行，导致关掉
+      性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
+      ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
+      标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 修复 tile 脏区残留（v2.25.29）：`canvas.beginFrame` 清掉上一帧绘制区后误把
+      `tiles` 位图也清空，被清区域不进入本帧行级 diff → 上屏侧跳过这些行，导致关掉
+      性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
+      ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
+      标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
     - 硬件解码链路（v2.25.28）：
       - 新增内嵌助手 `instrument/hw/p7maphw`（freestanding ARM32，动态链接设备自带
         `libvpu.so.4` / `libg2d.so.0.8`）：读 ECluster 最新 Baseline JPEG → VPU 硬解 NV12

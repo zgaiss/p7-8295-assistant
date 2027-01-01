@@ -46,8 +46,9 @@ type canvas struct {
 	dirty rect
 	// tiles/prevTiles 按 16px 列的位图记录本帧/上一帧真正被绘制/清除过的像素区域。
 	// 全屏行级 diff 逐字节比较整行太慢（5.5MB/帧），只比较这些 tile 覆盖的区间。
-	tiles     [frameH][2]uint64
-	prevTiles [frameH][2]uint64
+	tiles      [frameH][2]uint64 // 本帧待比较区域（上一帧清除区 ∪ 本帧绘制区）
+	drawnTiles [frameH][2]uint64 // 本帧真正绘制过的区域（下帧要清的就是它）
+	prevTiles  [frameH][2]uint64 // 上一帧真正绘制过的区域
 	// ox/oy 是临时绘制偏移，只给 paintLyric 左上角歌词块用（拖动位置）。
 	// 默认 0，其它组件无感知；paintLyric 进入时设置、defer 清零。
 	ox, oy float64
@@ -169,8 +170,24 @@ func (c *canvas) markDirty(x0, y0, x1, y1 float64) {
 	if ix0 >= ix1 || iy0 >= iy1 {
 		return
 	}
+	// 向外多标 1 个 tile / 1 行：字体 mask、抗锯齿边缘等实际写入像素可能比
+	// markDirty 的 bbox 多出 1~2px，漏标会导致下帧清不掉、diff 也看不到（残留）。
+	iy0--
+	iy1++
+	if iy0 < 0 {
+		iy0 = 0
+	}
+	if iy1 > frameH {
+		iy1 = frameH
+	}
 	tx0 := ix0 >> 4
+	if tx0 > 0 {
+		tx0--
+	}
 	tx1 := (ix1 - 1) >> 4
+	if tx1 < (frameW-1)>>4 {
+		tx1++
+	}
 	var m0, m1 uint64
 	if tx0 < 64 {
 		e := tx1
@@ -193,6 +210,8 @@ func (c *canvas) markDirty(x0, y0, x1, y1 float64) {
 	for y := iy0; y < iy1; y++ {
 		c.tiles[y][0] |= m0
 		c.tiles[y][1] |= m1
+		c.drawnTiles[y][0] |= m0
+		c.drawnTiles[y][1] |= m1
 	}
 }
 
@@ -236,12 +255,14 @@ func (c *canvas) beginFrame() {
 			clearRuns(b0, 0)
 			clearRuns(b1, 64)
 		}
+		// 上一帧画过、本帧被清成透明的区域，也必须进入本帧 diff 比较/上屏，
+		// 否则上屏侧不知道这里已被清空，画面会残留上一帧内容（胎压/性能窗残留）。
 		c.tiles[y][0] = b0
 		c.tiles[y][1] = b1
+		c.drawnTiles[y][0] = 0
+		c.drawnTiles[y][1] = 0
 	}
 	c.dirty = rect{}
-	c.tiles = [frameH][2]uint64{}
-	c.prevTiles = [frameH][2]uint64{}
 }
 
 func clearSpan(b []byte) {
@@ -252,7 +273,10 @@ func clearSpan(b []byte) {
 
 // commitFrame 本帧上屏完成：把本帧 tile 记为上一帧 tile。
 func (c *canvas) commitFrame() {
-	c.prevTiles = c.tiles
+	// 只有本帧真正绘制过的区域需要在下一帧清屏；被清掉的旧区域已同步透明，不再重复清。
+	c.prevTiles = c.drawnTiles
+	c.drawnTiles = [frameH][2]uint64{}
+	c.tiles = [frameH][2]uint64{}
 }
 
 // clearRect 只清上一帧画过的区域
@@ -302,6 +326,7 @@ func (c *canvas) clearAll() {
 	}
 	c.dirty = rect{}
 	c.tiles = [frameH][2]uint64{}
+	c.drawnTiles = [frameH][2]uint64{}
 	c.prevTiles = [frameH][2]uint64{}
 }
 
