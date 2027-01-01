@@ -2,6 +2,8 @@
 
 package main
 
+import "math"
+
 // 地图重绘开启时的上屏快路径（语义与 fb.blit 一致）。
 //
 // 地图帧由后台「帧工厂」产出（mapFrame.pix 是 685×720 的 565 地图底），这里做：
@@ -294,25 +296,23 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 }
 
 // 圆角模式的地图卡片：地图整体内缩 mapCardInset px（四边露出原厂 fb0 底图），
-// 圆角半径同仪表 R 角（cornerMaskR），卡片内缘 1px 立体描边（夜间亮灰高光、
-// 白天深灰细线）。非圆角模式不内缩、不描边（保持铺满 + 抖动渐隐）。
-const mapCardInset = 8
+// 圆角半径同仪表 R 角（cornerMaskR）；卡片边缘一圈 mapCardFade 像素做透明渐隐
+// （Bayer 抖动，与非圆角模式的 112px 渐隐同质感），替代 2.25.45 的 1px 描边。
+// 非圆角模式不内缩、不圆角、不渐隐带（保持铺满 + 112px 抖动渐隐）。
+const (
+	mapCardInset = 8
+	mapCardFade  = 12
+)
 
 // cardRow 圆角模式的地图行处理（覆盖整行地图区 [max(x0,mapDstX0), x1)）：
 //   - 卡片外（内缩后外框之外、圆角之外）写透明色键 0 → 透出原厂 fb0；
-//   - 卡片内缘 1px 与圆角弧 1px 描边（4×4 超采样抗锯齿）；
-//   - 其余保持地图像素不动。
+//   - 卡片边缘向内 mapCardFade 像素：按到边缘的内距离做 Bayer 抖动渐隐；
+//   - 更里面保持地图像素不动。
 func (d *fbDev) cardRow(tmp []byte, y, x0, x1 int) {
 	ix0 := mapDstX0 + mapCardInset
 	iy0 := mapCardInset
 	ix1 := mapDstX1 - mapCardInset
 	iy1 := frameH - mapCardInset
-	// 描边色在此处算（不能放包级 var：pack565 依赖 init() 里才填好的 code5/code6 表，
-	// 包级变量初始化早于 init，会得到 0=色键透明）。
-	stroke := pack565(112, 120, 132)
-	if mapUiNight.Load() {
-		stroke = pack565(188, 198, 212)
-	}
 	c0 := x0
 	if c0 < mapDstX0 {
 		c0 = mapDstX0
@@ -329,6 +329,7 @@ func (d *fbDev) cardRow(tmp []byte, y, x0, x1 int) {
 		return
 	}
 	const R = cornerMaskR
+	const F = mapCardFade
 	for x := c0; x < x1; x++ {
 		p := (x - x0) * 2
 		if x < ix0 || x >= ix1 {
@@ -336,7 +337,8 @@ func (d *fbDev) cardRow(tmp []byte, y, x0, x1 int) {
 			tmp[p+1] = 0
 			continue
 		}
-		// 四个圆角块：R×R 内用 4×4 子采样按到角圆心距离判定内/外/描边
+		// 到卡片边缘的内距离（像素中心到圆角矩形的向内距离）
+		inDist := -1.0
 		inCorner := false
 		ccx, ccy := 0.0, 0.0
 		switch {
@@ -350,43 +352,48 @@ func (d *fbDev) cardRow(tmp []byte, y, x0, x1 int) {
 			ccx, ccy, inCorner = float64(ix1-R), float64(iy1-R), true
 		}
 		if inCorner {
-			rf := float64(R)
-			r1 := rf - 1.0
-			covIn, covStroke := 0, 0
-			for sy := 0; sy < 4; sy++ {
-				py := float64(y) + (float64(sy)+0.5)*0.25 - ccy
-				for sx := 0; sx < 4; sx++ {
-					px := float64(x) + (float64(sx)+0.5)*0.25 - ccx
-					dd := px*px + py*py
-					if dd <= rf*rf {
-						covIn++
-						if dd > r1*r1 {
-							covStroke++
-						}
-					}
-				}
-			}
-			if covIn == 0 {
+			dx := float64(x) + 0.5 - ccx
+			dy := float64(y) + 0.5 - ccy
+			dist := math.Sqrt(dx*dx + dy*dy)
+			if dist > float64(R) {
 				tmp[p] = 0
 				tmp[p+1] = 0
 				continue
 			}
-			bay := int(mapBayer4[(y&3)<<2|(x&3)])
-			if covStroke > 0 && (covStroke >= 8 || bay < covStroke) {
-				tmp[p] = byte(stroke)
-				tmp[p+1] = byte(stroke >> 8)
-				continue
+			inDist = float64(R) - dist
+		} else {
+			dl := float64(x) - float64(ix0)
+			dr := float64(ix1-1) - float64(x)
+			dt := float64(y) - float64(iy0)
+			db := float64(iy1-1) - float64(y)
+			inDist = dl
+			if dr < inDist {
+				inDist = dr
 			}
-			if covIn < 16 && bay < 16-covIn {
-				tmp[p] = 0
-				tmp[p+1] = 0
+			if dt < inDist {
+				inDist = dt
 			}
+			if db < inDist {
+				inDist = db
+			}
+		}
+		if inDist >= F {
+			continue // 卡内：保持地图
+		}
+		// 渐隐带：按内距离比例做 Bayer 抖动透明（贴边全透 → 向内逐渐全保留）
+		alpha := int(inDist / F * 255)
+		if alpha < 0 {
+			alpha = 0
+		}
+		if int(mapBayer4[(y&3)<<2|(x&3)])*16+8 >= alpha {
+			tmp[p] = 0
+			tmp[p+1] = 0
 			continue
 		}
-		// 直边 1px 描边（角块已在上分支处理）
-		if y == iy0 || y == iy1-1 || x == ix0 || x == ix1-1 {
-			tmp[p] = byte(stroke)
-			tmp[p+1] = byte(stroke >> 8)
+		v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
+		if v == 0 {
+			tmp[p] = 1
+			tmp[p+1] = 0
 		}
 	}
 }
