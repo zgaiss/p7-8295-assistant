@@ -66,12 +66,31 @@ func ecMapLatest() *mapFrame { return ecMapCur.Load() }
 // ecMapLoop 后台持续读环缓冲；有新帧就解码+缩放+发布。
 func ecMapLoop() {
 	lg := dbgLog() // 写 /data/p7assist/log/hud.log（log.Printf 默认 stderr 在仪表上看不到）
-	f, err := os.Open(ecPath)
-	if err != nil {
-		lg.Printf("ecmap: 打不开 %s（%v），地图重绘不可用", ecPath, err)
-		return
+	// 开机早期 daemon 常比 ECluster/carservice 先起，/dev/shm/carservice/ECluster 还没建出来；
+	// 以前这里打不开就直接 return，导致整个开机周期地图重绘都不可用（2027-01-01 实车踩到：
+	// 冷启动后开「地图重绘」没反应，日志只有启动时一行「打不开…不可用」）。
+	// 现在改成「打不开就每 2 秒重试」，读失败（文件被重建/移除）也关掉重找。
+	var f *os.File
+	openLogAt := time.Time{}
+	open := func() bool {
+		nf, err := os.Open(ecPath)
+		if err != nil {
+			if time.Since(openLogAt) > 30*time.Second { // 日志节流：最多 30 秒一行
+				openLogAt = time.Now()
+				lg.Printf("ecmap: 打不开 %s（%v），每 2s 重试", ecPath, err)
+			}
+			return false
+		}
+		f = nf
+		openLogAt = time.Time{}
+		lg.Printf("ecmap: 已打开 %s", ecPath)
+		return true
 	}
-	defer f.Close()
+	defer func() {
+		if f != nil {
+			f.Close()
+		}
+	}()
 	var lastW uint32
 	var seq uint64
 	failN := 0
@@ -82,7 +101,16 @@ func ecMapLoop() {
 	head := make([]byte, 24)
 	for {
 		time.Sleep(60 * time.Millisecond)
+		if f == nil {
+			if !open() {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+		}
 		if _, err := f.ReadAt(head, 0); err != nil {
+			// 文件被删除/重建：关掉，下一拍重新打开
+			f.Close()
+			f = nil
 			continue
 		}
 		w := binary.LittleEndian.Uint32(head[ecWOff:])
