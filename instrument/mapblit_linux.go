@@ -268,23 +268,22 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 	if bx0 >= bx1 {
 		return
 	}
-	// 仪表四角圆角遮罩开启时：地图左上/左下角也裁成同曲率（cornerMaskR）圆角，
-	// 圆角外写透明色键（叠在渐隐之上——圆角外强制透明，圆角内仍按 k 抖动渐隐）。
-	corner := false
-	cy := 0.0
+	// 圆角模式（「四角圆角遮罩」开启）：不做左缘渐隐——地图左缘直接硬切，
+	// 只把左上/左下角裁成同曲率（cornerMaskR）圆角，圆角外写透明色键透出 fb0。
+	// 关闭圆角遮罩：恢复原来的左缘 112px Bayer 抖动渐隐（见下）。
 	if mapCornerMask.Load() {
-		if y < cornerMaskR {
-			corner, cy = true, float64(cornerMaskR)
-		} else if y >= frameH-cornerMaskR {
-			corner, cy = true, float64(frameH-cornerMaskR)
+		if y >= cornerMaskR && y < frameH-cornerMaskR {
+			return
 		}
-	}
-	cx := float64(mapDstX0 + cornerMaskR)
-	cr2 := float64(cornerMaskR * cornerMaskR)
-	cornerX1 := mapDstX0 + cornerMaskR
-	for x := bx0; x < bx1; x++ {
-		p := (x - x0) * 2
-		if corner && x < cornerX1 {
+		cy := float64(cornerMaskR)
+		if y >= frameH-cornerMaskR {
+			cy = float64(frameH - cornerMaskR)
+		}
+		cx := float64(mapDstX0 + cornerMaskR)
+		cr2 := float64(cornerMaskR * cornerMaskR)
+		cornerX1 := mapDstX0 + cornerMaskR
+		for x := bx0; x < bx1 && x < cornerX1; x++ {
+			p := (x - x0) * 2
 			// 4×4 子采样统计圆角外覆盖率 cov（0..16）；边界按 Bayer 抖动透明
 			cov := 0
 			for sy := 0; sy < 4; sy++ {
@@ -301,13 +300,16 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 			if cov == 16 || (cov > 0 && int(mapBayer4[(y&3)<<2|(x&3)]) < cov) {
 				tmp[p] = 0
 				tmp[p+1] = 0
-				continue
 			}
 		}
+		return
+	}
+	for x := bx0; x < bx1; x++ {
 		k := int(mapFeatherK[x-mapDstX0])
 		if k >= 255 {
 			continue
 		}
+		p := (x - x0) * 2
 		if int(mapBayer4[(y&3)<<2|(x&3)])*16+8 < k {
 			v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
 			if v == 0 {
