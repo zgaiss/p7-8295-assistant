@@ -29,6 +29,18 @@ func ecMapLoopHW() bool {
 	var seq uint64
 	var lastProdBeat uint32
 	prodSeen := time.Now()
+	publish := func(raw []byte) {
+		pix := make([]byte, mapDstW*mapDstH*2)
+		rowSrc := hwSlotStride * 2
+		rowDst := mapDstW * 2
+		for y := 0; y < mapDstH; y++ {
+			copy(pix[y*rowDst:(y+1)*rowDst], raw[y*rowSrc:y*rowSrc+rowDst])
+		}
+		seq++
+		fr := &mapFrame{seq: seq, pix: pix}
+		ecMapCur.Store(fr)
+		ecMapPush(fr)
+	}
 
 	for {
 		hwmapBeat()
@@ -51,16 +63,7 @@ func ecMapLoopHW() bool {
 
 		if raw, hseq, ok := hwmapPoll(); ok && hseq != lastSeq {
 			lastSeq = hseq
-			pix := make([]byte, mapDstW*mapDstH*2)
-			rowSrc := hwSlotStride * 2
-			rowDst := mapDstW * 2
-			for y := 0; y < mapDstH; y++ {
-				copy(pix[y*rowDst:(y+1)*rowDst], raw[y*rowSrc:y*rowSrc+rowDst])
-			}
-			seq++
-			fr := &mapFrame{seq: seq, pix: pix}
-			ecMapCur.Store(fr)
-			ecMapPush(fr)
+			publish(raw)
 			ecMapLastAt.Store(time.Now().UnixMilli())
 		}
 		if hwmapStatus() == 2 {

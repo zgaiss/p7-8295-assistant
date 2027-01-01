@@ -284,6 +284,7 @@ static void sleep_ms(u32 ms)
 #define UI_SLOT_PITCH ((UI_SLOT_BYTES + 4095u) & ~4095u)
 #define UI_BASE (HW_HEADER_BYTES + HW_SLOTS * HW_SLOT_PITCH)
 
+
 static u8 *g_shm;
 
 static u32 hw_get(u32 off) { return *(volatile u32 *)(g_shm + off); }
@@ -309,6 +310,16 @@ int IOFreeVirtMem(vpu_mem_desc_t *buff);
 #define MAX_JPEG (1 << 20)
 
 static u8 g_jpg[MAX_JPEG];
+static u32 g_failN, g_failLogAt;
+static int fail_log_ok(u32 now)
+{
+	g_failN++;
+	if (g_failN <= 3 || now - g_failLogAt >= 2000000u) {
+		g_failLogAt = now;
+		return 1;
+	}
+	return 0;
+}
 static u8 g_win[512 * 1024];
 
 static u32 le32(const u8 *p)
@@ -345,8 +356,6 @@ static long ring_read(int fd, u32 ring, u32 off, u8 *out, long n)
 	return n;
 }
 
-static u32 g_last_ec_w;
-
 static inline int is_pat(const u8 *p, int i)
 {
 	return p[i] == 0x03 && p[i + 1] == 0x00 && p[i + 2] == 0xaa &&
@@ -362,9 +371,7 @@ static int read_ec_jpeg(int fd, u32 *out_wpos, int *out_len, int force)
 		return -2;
 	u32 ring = le32(h + 16);
 	u32 w = le32(h + 20);
-	if (!force && w == g_last_ec_w)
-		return -1;
-	g_last_ec_w = w;
+	(void)force;
 	if (ring < (1u << 20))
 		ring = EC_RING_DEF;
 	u32 wpos = urem32(w, ring);
@@ -648,17 +655,20 @@ int main(int argc, char **argv)
 		int jlen = 0;
 		int rj = read_ec_jpeg(ecfd, &wpos, &jlen, force);
 		if (rj != 0 || jlen <= 0) {
+			lastDecAt = now; // 这轮没读到完整记录：150ms 后再重试
 			sleep_ms(40);
 			continue;
 		}
 		u32 h = hash32(g_jpg, (u32)jlen);
 		if ((int)lastLen == jlen && lastHash == h) {
+			lastDecAt = now; // 已是上次成功解出的帧：150ms 后再看环里有没有新内容
 			sleep_ms(60);
 			continue;
 		}
-		lastHash = h;
-		lastLen = (u32)jlen;
 		lastDecAt = now;
+		// 注意：lastHash/lastLen 只在整帧成功解码并写入共享槽之后才更新。
+		// 以前在解码前就记录，若这次读到半帧/解码失败，同内容的重试会被当成
+		// 「已处理」永远跳过 → 画面卡在旧帧直到地图再次变化（2027-01-01 实车）。
 
 		u32 t0 = now_us();
 		// ---- 每帧独立 open/close 解码器：避免流式 bitstream 环形回绕状态 ----
@@ -680,7 +690,7 @@ int main(int argc, char **argv)
 		DecHandle dh = 0;
 		ret = vpu_DecOpen(&dh, &op);
 		if (ret != RETCODE_SUCCESS) {
-			outf("hwmap: DecOpen failed %d\n", (int)ret);
+			if (fail_log_ok(now_us())) outf("hwmap: DecOpen failed %d\n", (int)ret);
 			sleep_ms(100);
 			continue;
 		}
@@ -689,7 +699,7 @@ int main(int argc, char **argv)
 		ret = vpu_DecGetBitstreamBuffer(dh, &rd, &wr, &room);
 		u32 off = (u32)(wr - (PhysicalAddress)bs.phy_addr);
 		if (ret != RETCODE_SUCCESS || off + (u32)jlen > STREAM_BUF_SIZE) {
-			outf("hwmap: GetBitstreamBuffer failed ret=%d off=%u room=%u\n",
+			if (fail_log_ok(now_us())) outf("hwmap: GetBitstreamBuffer failed ret=%d off=%u room=%u\n",
 			     (int)ret, off, (u32)room);
 			vpu_DecClose(dh);
 			sleep_ms(100);
@@ -705,7 +715,7 @@ int main(int argc, char **argv)
 		if (ret != RETCODE_SUCCESS || info.picWidth > PIC_STRIDE ||
 		    info.picHeight > PIC_HEIGHT || info.picWidth <= 0 ||
 		    info.picHeight <= 0) {
-			outf("hwmap: InitialInfo failed ret=%d w=%d h=%d err=%x\n",
+			if (fail_log_ok(now_us())) outf("hwmap: InitialInfo failed ret=%d w=%d h=%d err=%x\n",
 			     (int)ret, info.picWidth, info.picHeight, (u32)info.errorcode);
 			vpu_DecClose(dh);
 			sleep_ms(100);
@@ -738,7 +748,7 @@ int main(int argc, char **argv)
 			ret = vpu_DecGetOutputInfo(dh, &outi);
 		vpu_DecClose(dh);
 		if (ret != RETCODE_SUCCESS || !(outi.decodingSuccess & 1)) {
-			outf("hwmap: decode failed ret=%d succ=%x loops=%d\n",
+			if (fail_log_ok(now_us())) outf("hwmap: decode failed ret=%d succ=%x loops=%d\n",
 			     (int)ret, (u32)outi.decodingSuccess, loops);
 			sleep_ms(100);
 			continue;
@@ -752,7 +762,7 @@ int main(int argc, char **argv)
 		int ret2 = g2d_finish(gh);
 		u32 t2 = now_us();
 		if (ret || ret2) {
-			outf("hwmap: g2d blit=%d finish=%d\n", (int)ret, ret2);
+			if (fail_log_ok(now_us())) outf("hwmap: g2d blit=%d finish=%d\n", (int)ret, ret2);
 			sleep_ms(100);
 			continue;
 		}
@@ -763,6 +773,8 @@ int main(int argc, char **argv)
 		memcpy(sp, ob->buf_vaddr, HW_SLOT_BYTES);
 		__sync_synchronize();
 		seq++;
+		lastHash = h;
+		lastLen = (u32)jlen;
 		hw_set(H_SEQ, seq);
 		hw_set(H_FRAMES, ++totalFrames);
 		u32 t3 = now_us();
