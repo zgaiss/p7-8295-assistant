@@ -65,7 +65,14 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 	// 一清就让动态续航"时不时消失"（2026-12-09 车主反馈）。
 	// 失效由本地 socdisp 采集兜底，值一直有。
 	if ext.SOC != nil && *ext.SOC >= 0 && *ext.SOC <= 100 {
-		b.s.soc, b.s.socOK = *ext.SOC, true
+		b.s.socExtVal, b.s.socExtOK = *ext.SOC, true
+		// SOC 主来源是仪表本地总线 socdisp（collectSlow 每 2 秒无条件刷新）。
+		// 车机 ext 的 SOC 只在本地还没有值时兜底：两边更新时刻不同（ext 毫秒级随时写、
+		// 本地 2 秒一次），交替写入会让「动态续航」在两个数值之间来回反复跳
+		// （2027-01-01 实拍 50% 电量时 272 ↔ 436 来回跳）。
+		if !b.s.socOK {
+			b.s.soc, b.s.socOK = *ext.SOC, true
+		}
 	}
 	if ext.Range != nil && *ext.Range > 0 {
 		b.s.rangeKm, b.s.rangeOK = *ext.Range, true
@@ -76,6 +83,13 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 		b.s.outside, b.s.outsideOK = *ext.Outside, true
 	} else {
 		b.s.outsideOK = false
+	}
+	// 车机近百公里平均能耗（动态续航可选数据源）。车机无数据时接口会回 0 / -1 /
+	// 82.3 之类的兜底值，1~60 kWh/100km 之外一律当无效，自动退回仪表本地平均能耗。
+	if ext.Avg100 != nil && *ext.Avg100 > 1 && *ext.Avg100 < 60 {
+		b.s.avg100, b.s.avg100OK = *ext.Avg100, true
+	} else {
+		b.s.avg100OK = false
 	}
 	if ext.Nav != nil && ext.Nav.DistM >= 0 && ext.Nav.TimeS >= 0 {
 		b.s.nav = navInfo{distM: ext.Nav.DistM, timeS: ext.Nav.TimeS, arrive: ext.Nav.Arrive}
@@ -126,7 +140,11 @@ func (b *box) expireExt(cfg Config) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
-	b.s.odoOK, b.s.socOK, b.s.rangeOK, b.s.outsideOK = false, false, false, false
+	b.s.odoOK, b.s.rangeOK, b.s.outsideOK = false, false, false
+	// socOK 不清：SOC 主来源是仪表本地总线 socdisp（collectSlow 每 2 秒刷新，见 daemon.go），
+	// 车机 ext 只是兜底。在这里清会被 watchExt 的 50ms 循环反复清零、而本地 2 秒才补一次，
+	// 表现为断数据桥后动态续航每 2 秒闪一下（实车反馈）。
+	b.s.avg100OK = false
 	if cfg.BSDSrc != "bus" { // 车机不再推 ext 时清掉盲区，避免圆弧一直亮着
 		b.s.bsdL, b.s.bsdR = false, false
 	}

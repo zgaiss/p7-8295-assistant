@@ -79,14 +79,30 @@ func bayerT(x, y int) float64 {
 	return (float64(bayer8[(y&7)*8+(x&7)]) + 0.5) / 64.0
 }
 
+// ditherTbl5 / ditherTbl6 预计算的抖动结果表：按 Bayer 索引（0..63）与 8bit 值查表。
+// 原来 dither565 每像素做 3 次浮点除法+比较（paintFrame 每帧上万像素），
+// 结果只取决于 Bayer 阈值（64 级）与通道值（256 种），查表即可得到完全相同的结果。
+var ditherTbl5, ditherTbl6 [64][256]uint8
+
+func init() {
+	// 依赖同文件前一个 init 填好的 code5/code6/exp5/exp6（同文件 init 按出现顺序执行）
+	for b := 0; b < 64; b++ {
+		t := (float64(b) + 0.5) / 64.0
+		for v := 0; v < 256; v++ {
+			ditherTbl5[b][v] = ditherChan(uint8(v), code5[:], exp5[:], step5, t)
+			ditherTbl6[b][v] = ditherChan(uint8(v), code6[:], exp6[:], step6, t)
+		}
+	}
+}
+
 // dither565 按 Bayer 阈值把 8bit 颜色拆到相邻两个 565 码值上。
 // 返回值本身已经是"展开后的 8bit"，因此随后用 pack565 打包必然还原成同一个码值，
 // 屏幕上相邻像素的混合结果就是原色值。
 func dither565(c color.RGBA, x, y int) color.RGBA {
-	t := bayerT(x, y)
-	c.R = ditherChan(c.R, code5[:], exp5[:], step5, t)
-	c.G = ditherChan(c.G, code6[:], exp6[:], step6, t)
-	c.B = ditherChan(c.B, code5[:], exp5[:], step5, t)
+	b := bayer8[(y&7)*8+(x&7)]
+	c.R = ditherTbl5[b][c.R]
+	c.G = ditherTbl6[b][c.G]
+	c.B = ditherTbl5[b][c.B]
 	return c
 }
 

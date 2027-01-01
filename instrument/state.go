@@ -109,14 +109,27 @@ type snapshot struct {
 	gearOK  bool
 	speed   float64
 	speedOK bool
+	// TSR 限速（仪表 ECluster 总线 get_host_espeed_limit，兜底 get_host_eind_trs_speed）
+	spdLim   int
+	spdLimOK bool
 
 	cabin   float64
 	cabinOK bool
+	// cabinCar=true：cabin 来自车机 CarProperty 的真实车内温度；
+	// false：车机没给出、退回仪表总线的空调设定温度（界面标签要显示「空调」）。
+	cabinCar bool
+	// avg100 车机 ext 推来的近百公里平均能耗（kWh/100km，动态续航可选数据源）
+	avg100   float64
+	avg100OK bool
 
 	tripKm, tripMin, tripAvg, tripKwh float64
 	tripOK                            bool
 	odo, soc, rangeKm, outside        float64
 	odoOK, socOK, rangeOK, outsideOK  bool
+	// SOC 两个来源的诊断值（只观测用，不参与计算）：本地总线 socdisp / 车机 ext
+	socLocVal float64
+	socExtVal float64
+	socExtOK  bool
 	avgOK                             bool
 	// 电池容量自校准：车机容量属性平时读 0，只能靠"行程能耗 ÷ SOC 下降"反推。
 	// dynCapOK=true 时 dynCap 就是实测可用容量（kWh，已含衰减）。

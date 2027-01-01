@@ -110,7 +110,19 @@ type FeatureCfg struct {
 	// DynBottom 动态续航显示在底部数据行（占用 4 个槽位之一），
 	// 打开后原厂 WLTP 上方的动态续航不再画。
 	DynBottom bool `json:"dynBottom"`
-	Debug     bool `json:"debug"` // 调试信息
+	// DynCar100 动态续航的平均能耗改用「车机近百公里平均能耗」：车机 App 经
+	// ext.avg100 推 PowerCenter getConsumptionAverage_100 的值；车机数据没有/
+	// 长连接断开时自动退回仪表本地平均能耗（s.tripKwh）。
+	DynCar100 bool `json:"dynCar100"`
+	// MapRedraw 地图卡片整块重绘：原厂右侧卡片选中「地图」时，用 ECluster 的
+	// 660×660 小地图帧铺满屏幕右侧整块，并把原厂右侧 UI（顶条警示、右下状态条、
+	// 转向提示卡）从 fb0 抠亮像素直通叠回原位（见 ecmap.go / mapredraw.go）。
+	// 默认关；App 端开启前会弹免责声明与警告。
+	MapRedraw bool `json:"mapRedraw"`
+	// CornerMask 四角 R 角遮罩：屏幕四角圆角外涂黑（还原实车屏幕圆角，黑白模式都适配）。
+	// 默认开；指针区分「旧配置缺字段」和「明确关掉」。
+	CornerMask *bool `json:"cornerMask"`
+	Debug      bool  `json:"debug"` // 调试信息
 }
 
 type ZoomCfg struct {
@@ -182,6 +194,9 @@ func (f FeatureCfg) popupHide() bool   { return f.PopupHide == nil || *f.PopupHi
 func (f FeatureCfg) lyricScroll() bool { return f.LyricScroll == nil || *f.LyricScroll }
 func (f FeatureCfg) lyricCard() bool   { return f.LyricCard == nil || *f.LyricCard }
 
+// cornerMask 四角 R 角遮罩：缺失（旧 config.json）按开。
+func (f FeatureCfg) cornerMask() bool { return f.CornerMask == nil || *f.CornerMask }
+
 // pwrLeft 功率条是否在左侧。缺失按左（旧配置没有该字段）。
 func (f FeatureCfg) pwrLeft() bool { return f.PwrLeft == nil || *f.PwrLeft }
 
@@ -192,7 +207,7 @@ func (f FeatureCfg) altLeft() bool {
 	}
 	return !f.pwrLeft()
 }
-func (c Config) lyricLeft() bool       { return c.LyricLeft == nil || *c.LyricLeft }
+func (c Config) lyricLeft() bool { return c.LyricLeft == nil || *c.LyricLeft }
 
 func boolPtr(b bool) *bool { return &b }
 
@@ -216,6 +231,7 @@ func defaultConfig() Config {
 			PopupHide:   boolPtr(true),
 			LyricScroll: boolPtr(true),
 			LyricCard:   boolPtr(true),
+			CornerMask:  boolPtr(true),
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
@@ -488,7 +504,7 @@ type ExtTL struct {
 
 // ExtAppt 预约充电开始时间（时/分）
 type ExtAppt struct {
-	On  bool      `json:"on"`  // 预约开关（TBOX_APPOINT_CHG_SET[0] != 0）
+	On  bool      `json:"on"` // 预约开关（TBOX_APPOINT_CHG_SET[0] != 0）
 	H   int       `json:"h"`
 	M   int       `json:"m"`
 	Raw []float64 `json:"raw"` // 原始数组，诊断用
@@ -519,6 +535,9 @@ type ExtData struct {
 	Appt *ExtAppt `json:"appt"`
 	// SatN 参与定位的卫星数（海拔带顶部小图标旁显示）
 	SatN *int `json:"satN"`
+	// Avg100 车机近百公里平均能耗（kWh/100km，PowerCenter getConsumptionAverage_100）。
+	// 动态续航数据源切到「车机近百公里」时用它当分母；缺失则退回仪表本地平均能耗。
+	Avg100 *float64 `json:"avg100"`
 }
 
 func loadExt(path string, ttl time.Duration) (ExtData, time.Duration) {
@@ -580,19 +599,22 @@ type statusDoc struct {
 	Night         int       `json:"night"`
 	Gear          int32     `json:"gear"`
 	Speed         float64   `json:"speed"`
+	Lim           int       `json:"lim"` // TSR 限速 km/h，0=无（车机超速提醒用）
 	Mask          int       `json:"mask"`
 	TPMS          []float64 `json:"tpms"`    // bar，无效为 -1
 	TpmsSrc       string    `json:"tpmsSrc"` // bus=仪表总线(0.1bar) / car=车机CarProperty(0.01bar)
 	Temp          []float64 `json:"temp"`    // ℃，无效为 -999
 	Volt          float64   `json:"volt"`
-	PwrRaw        float64   `json:"pwrRaw"`  // 瞬时功率原始读数（诊断用）
+	PwrRaw        float64   `json:"pwrRaw"` // 瞬时功率原始读数（诊断用）
 	SOC           float64   `json:"soc"`
+	SocLoc        float64   `json:"socLoc"` // 诊断：本地总线 socdisp 读到的 SOC
+	SocExt        float64   `json:"socExt"` // 诊断：车机 ext 推来的 SOC（-1=未收到）
 	SOCOK         bool      `json:"socOk"`
 	DynCap        float64   `json:"dynCap"`
 	DynCapOK      bool      `json:"dynCapOk"`
-	PwrOK         bool      `json:"pwrOk"`   // 标量读取是否成功
-	PwrArr        []float64 `json:"pwrArr"`  // 数组解包结果（诊断用）
-	AltM          float64   `json:"altM"`    // 海拔 m（-99999=无效）
+	PwrOK         bool      `json:"pwrOk"`  // 标量读取是否成功
+	PwrArr        []float64 `json:"pwrArr"` // 数组解包结果（诊断用）
+	AltM          float64   `json:"altM"`   // 海拔 m（-99999=无效）
 	ChgRawVolt    []float64 `json:"chgVoltArr"`
 	ChgRawCur     []float64 `json:"chgCurArr"`
 	ChgRawPow     []float64 `json:"chgPowArr"`
@@ -601,8 +623,12 @@ type statusDoc struct {
 	ChgApptOn     bool      `json:"chgApptOn"`
 	ChgApptM      int       `json:"chgApptM"`
 	ChgPageOn     bool      `json:"chgPageOn"`
-	AltOK         bool      `json:"altOk"`   // 海拔是否有效
+	AltOK         bool      `json:"altOk"` // 海拔是否有效
 	Cabin         float64   `json:"cabin"`
+	// CabinSrc 车内温度来源：car=车机真实车内温度 / ac=仪表总线空调设定温度
+	CabinSrc string `json:"cabinSrc"`
+	// Avg100 车机近百公里平均能耗（kWh/100km），-1=无
+	Avg100 float64 `json:"avg100"`
 	TripKm        float64   `json:"tripKm"`
 	TripMin       float64   `json:"tripMin"`
 	TripAvg       float64   `json:"tripAvg"`
@@ -682,11 +708,13 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Mode:          mode,
 		Gear:          s.gear,
 		Speed:         s.speed,
+		Lim:           s.spdLim,
 		Mask:          cfg.mask(),
 		TPMS:          []float64{-1, -1, -1, -1},
 		Temp:          []float64{-999, -999, -999, -999},
 		Volt:          -1,
 		Cabin:         -999,
+		Avg100:        -1,
 		TripKm:        s.tripKm,
 		TripMin:       s.tripMin,
 		TripAvg:       s.tripAvg,
@@ -741,6 +769,10 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	}
 	doc.PwrRaw = s.pwr
 	doc.SOC, doc.SOCOK = s.soc, s.socOK
+	doc.SocLoc, doc.SocExt = s.socLocVal, s.socExtVal
+	if !s.socExtOK {
+		doc.SocExt = -1
+	}
 	doc.DynCap, doc.DynCapOK = s.dynCap, s.dynCapOK
 	doc.DynCap, doc.DynCapOK = s.dynCap, s.dynCapOK
 	doc.ChgRawVolt, doc.ChgRawCur, doc.ChgRawPow = s.chgRawVolt, s.chgRawCur, s.chgRawPow
@@ -754,6 +786,14 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	doc.PwrOK = s.pwrOK
 	if s.cabinOK {
 		doc.Cabin = s.cabin
+		if s.cabinCar {
+			doc.CabinSrc = "car"
+		} else {
+			doc.CabinSrc = "ac"
+		}
+	}
+	if s.avg100OK {
+		doc.Avg100 = s.avg100
 	}
 	if s.lyricOK {
 		doc.Lyric = s.lyric.cur

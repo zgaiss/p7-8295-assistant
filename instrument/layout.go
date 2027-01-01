@@ -111,6 +111,9 @@ const (
 	musicCardXR = 1310.0
 )
 
+// navCardGap 两张导航卡之间的间隙（原厂 1311/1614 → 103）。
+const navCardGap = navCardX2 - navCardX1 - navCardW
+
 // navCardXs 两张导航卡的水平位置。右侧是原厂/旧版位置；左侧整组镜像，
 // 保持两卡之间的 103px 间距和 200px 卡宽：右侧 [1311,1614]，左侧 [106,409]。
 func navCardXs(left bool) (float64, float64) {
@@ -118,6 +121,13 @@ func navCardXs(left bool) (float64, float64) {
 		return navCardX1, navCardX2
 	}
 	return frameW - navCardX2 - navCardW, frameW - navCardX1 - navCardW
+}
+
+// navCardXsCenter 以 cx 为对称中心摆两张导航卡（左卡 cx-间隙/2-卡宽，右卡 cx+间隙/2）。
+// 原厂两卡对称中心 = 1562.5，即原厂地图里自车小车模所在的 x（1311+200+103/2）；
+// 地图重绘后底图换成 ECluster 帧，自车小车模在重绘地图中心线 1577.5，两卡按它重排。
+func navCardXsCenter(cx float64) (float64, float64) {
+	return cx - navCardGap/2 - navCardW, cx + navCardGap/2
 }
 
 // 红绿灯小件：横向区域沿用原厂胶囊的宽度和中心（x 875~1045，中心 960

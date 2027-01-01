@@ -289,11 +289,20 @@ public class Deploy {
      * 不需要落盘。只有长连接不可用（旧仪表、端口占用、链路抖动）才退回文件通道。
      */
     public void pushExt(String json) throws Exception {
-        if (IcLink.pushExt(json)) return;
-        byte[] data = json.getBytes("UTF-8");
-        ftp().put(P_EXT + ".new", data);
-        if (!ftp().rename(P_EXT + ".new", P_EXT)) {
-            ftp().put(P_EXT, data);
+        if (IcLink.pushExt(json)) {
+            SettingsHealth.transport(prefs.host,"HTTP");
+            return;
+        }
+        try {
+            byte[] data = json.getBytes("UTF-8");
+            ftp().put(P_EXT + ".new", data);
+            if (!ftp().rename(P_EXT + ".new", P_EXT)) {
+                ftp().put(P_EXT, data);
+            }
+            SettingsHealth.transport(prefs.host,"FTP");
+        } catch (Exception e) {
+            SettingsHealth.transport(prefs.host,"error");
+            throw e;
         }
     }
 
@@ -640,6 +649,11 @@ public class Deploy {
         }
         if (diag != null) diag.append(d);
         return ok;
+    }
+
+    /** Maintenance UI entry: never remove center-screen downloads or temporary files. */
+    boolean cleanupInstrumentOnly(StringBuilder diag) {
+        return cleanupInstrument(diag);
     }
 
     /**

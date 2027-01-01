@@ -89,6 +89,78 @@ type fbDev struct {
 	lineLen int
 	w, h    int
 	bg      *bgDev // 原生层 fb0，用于把半透明像素正确合成到背景上
+	// 地图重绘底图（mapredraw.go）：blit 遇到透明像素（a==0）时若坐标落在
+	// mapR 内，写 mapPix 里对应的 565（地图底），而不是写色键 0 透出 fb0；
+	// 半透明像素也改和地图底色混合。mapPix=nil 时行为与原来完全一致。
+	mapR   rect
+	mapPix []byte
+}
+
+// setMapBase 设置/清除地图底图（pix 为 nil 即清除）。
+func (d *fbDev) setMapBase(r rect, pix []byte) {
+	if d == nil {
+		return
+	}
+	d.mapR = r
+	d.mapPix = pix
+}
+
+// mapRaw 取地图底图里的 565 像素（越界返回 0）。
+func (d *fbDev) mapRaw(x, y int) uint16 {
+	if d.mapPix == nil {
+		return 0
+	}
+	ix := x - int(d.mapR.x0)
+	iy := y - int(d.mapR.y0)
+	rw := int(d.mapR.x1 - d.mapR.x0)
+	rh := int(d.mapR.y1 - d.mapR.y0)
+	if ix < 0 || iy < 0 || ix >= rw || iy >= rh {
+		return 0
+	}
+	o := (iy*rw + ix) * 2
+	if o+1 >= len(d.mapPix) {
+		return 0
+	}
+	return uint16(d.mapPix[o]) | uint16(d.mapPix[o+1])<<8
+}
+
+// mapAt 把地图底图的 565 展开回 RGB888（给半透明 UI 混色当背景）。
+func (d *fbDev) mapAt(x, y int) (uint8, uint8, uint8) {
+	v := d.mapRaw(x, y)
+	return exp5[(v>>11)&0x1F], exp6[(v>>5)&0x3F], exp5[v&0x1F]
+}
+
+// blitMapBase 把地图底图整块写进 fb1（新帧/刚开启时），逐行 memcpy。
+func (d *fbDev) blitMapBase() {
+	if d == nil || d.mapPix == nil {
+		return
+	}
+	x0, y0, x1, y1 := int(d.mapR.x0), int(d.mapR.y0), int(d.mapR.x1), int(d.mapR.y1)
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > d.w {
+		x1 = d.w
+	}
+	if y1 > d.h {
+		y1 = d.h
+	}
+	rw := int(d.mapR.x1 - d.mapR.x0)
+	rowW := (x1 - x0) * 2
+	if rowW <= 0 || rw <= 0 {
+		return
+	}
+	for y := y0; y < y1; y++ {
+		so := (y - int(d.mapR.y0)) * rw * 2
+		do := y*d.lineLen + x0*2
+		if so < 0 || so+rowW > len(d.mapPix) || do < 0 || do+rowW > len(d.mem) {
+			continue
+		}
+		copy(d.mem[do:do+rowW], d.mapPix[so:so+rowW])
+	}
 }
 
 // ---------- 原生图层 fb0（只读） ----------
@@ -174,6 +246,13 @@ func (d *bgDev) at(x, y int) (uint8, uint8, uint8, bool) {
 	}
 	v := uint32(d.mem[p]) | uint32(d.mem[p+1])<<8 | uint32(d.mem[p+2])<<16 | uint32(d.mem[p+3])<<24
 	return uint8(v >> d.rOff), uint8(v >> d.gOff), uint8(v >> d.bOff), true
+}
+
+// rgbAt 直读 fb0 内存取色（不判越界，调用方保证范围合法）
+func (d *bgDev) rgbAt(x, y int) (uint8, uint8, uint8) {
+	p := y*d.lineLen + x*4
+	v := uint32(d.mem[p]) | uint32(d.mem[p+1])<<8 | uint32(d.mem[p+2])<<16 | uint32(d.mem[p+3])<<24
+	return uint8(v >> d.rOff), uint8(v >> d.gOff), uint8(v >> d.bOff)
 }
 
 // mix8 dst 上按 a/255 混入 src
@@ -358,23 +437,48 @@ func (d *fbDev) blitOpaqueFull(cv *canvas) {
 
 // blit 把画布上 b 区域写进 fb1；alpha=0 的像素写色键（透明）
 func (d *fbDev) blit(cv *canvas, b rect) {
+	if d.mapPix != nil && d.mapR.x1 > d.mapR.x0 && d.mapR.y1 > d.mapR.y0 {
+		bb := b.clamp()
+		if !bb.empty() && bb.x1 > d.mapR.x0 && bb.x0 < d.mapR.x1 && bb.y1 > d.mapR.y0 && bb.y0 < d.mapR.y1 {
+			// 与地图区相交：走 blitWithMap 快路径（成品帧已预羽化，行缓冲单次写）
+			d.blitWithMap(cv, b)
+			return
+		}
+	}
 	b = b.clamp()
 	if b.empty() {
 		return
 	}
 	img := cv.img
 	dx := img.Bounds().Dx()
+	// 地图底图参数提到循环外：全屏 blit 每轮上百万像素，逐像素调 mapRaw
+	// （函数调用+边界计算）会把上屏从 ~100ms 拖到 ~200ms，实测踩过。
+	mpix := d.mapPix
+	mx0, my0, mx1, my1 := int(d.mapR.x0), int(d.mapR.y0), int(d.mapR.x1), int(d.mapR.y1)
+	mw := mx1 - mx0
+	x0, x1 := int(b.x0), int(b.x1)
+	if x0 < 0 {
+		x0 = 0
+	}
+	if x1 > d.w {
+		x1 = d.w
+	}
 	for y := int(b.y0); y < int(b.y1); y++ {
 		if y < 0 || y >= d.h {
 			continue
 		}
 		row := d.mem[y*d.lineLen:]
-		for x := int(b.x0); x < int(b.x1); x++ {
-			if x < 0 || x >= d.w {
-				continue
+		var mrow []byte
+		if mpix != nil && y >= my0 && y < my1 && mw > 0 {
+			off := (y - my0) * mw * 2
+			if off >= 0 && off+mw*2 <= len(mpix) {
+				mrow = mpix[off:]
 			}
+		}
+		for x := x0; x < x1; x++ {
 			o := (y*dx + x) * 4
 			a := img.Pix[o+3]
+			inMap := mrow != nil && x >= mx0 && x < mx1
 			var v uint16
 			if a != 0 {
 				r, g, bl := img.Pix[o], img.Pix[o+1], img.Pix[o+2]
@@ -384,13 +488,24 @@ func (d *fbDev) blit(cv *canvas, b rect) {
 					bl = byte(int(bl) * 255 / int(a))
 					// 关键：16bpp + 色键没有逐像素 alpha，必须在这里和背景
 					// 真正混合，否则抗锯齿全部退化成实色（字变硬、变粗）。
-					if br, bgc, bb, ok := d.bg.at(x, y); ok {
+					// 地图重绘开启时，地图区域内的背景是地图底而不是 fb0。
+					if inMap {
+						mo := (x - mx0) * 2
+						mv := uint16(mrow[mo]) | uint16(mrow[mo+1])<<8
+						r = mix8(exp5[(mv>>11)&0x1F], r, a)
+						g = mix8(exp6[(mv>>5)&0x3F], g, a)
+						bl = mix8(exp5[mv&0x1F], bl, a)
+					} else if br, bgc, bb, ok := d.bg.at(x, y); ok {
 						r = mix8(br, r, a)
 						g = mix8(bgc, g, a)
 						bl = mix8(bb, bl, a)
 					}
 				}
 				v = pack565(r, g, bl)
+			} else if inMap {
+				// 透明像素：地图区写地图底，其余写色键 0 透出 fb0
+				mo := (x - mx0) * 2
+				v = uint16(mrow[mo]) | uint16(mrow[mo+1])<<8
 			}
 			p := x * 2
 			if p+1 >= len(row) {

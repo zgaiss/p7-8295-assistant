@@ -11,8 +11,11 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/font"
@@ -41,6 +44,11 @@ const (
 type canvas struct {
 	img   *image.RGBA
 	dirty rect
+	// tiles/prevTiles 按 16px 列的位图记录本帧/上一帧真正被绘制/清除过的像素区域。
+	// 全屏行级 diff 逐字节比较整行太慢（5.5MB/帧），只比较这些 tile 覆盖的区间。
+	tiles      [frameH][2]uint64 // 本帧待比较区域（上一帧清除区 ∪ 本帧绘制区）
+	drawnTiles [frameH][2]uint64 // 本帧真正绘制过的区域（下帧要清的就是它）
+	prevTiles  [frameH][2]uint64 // 上一帧真正绘制过的区域
 	// ox/oy 是临时绘制偏移，只给 paintLyric 左上角歌词块用（拖动位置）。
 	// 默认 0，其它组件无感知；paintLyric 进入时设置、defer 清零。
 	ox, oy float64
@@ -136,6 +144,141 @@ func newCanvas() *canvas {
 	return &canvas{img: image.NewRGBA(image.Rect(0, 0, frameW, frameH))}
 }
 
+// markDirty 记录一次绘制脏区：更新 dirty bbox 并标记覆盖到的 tile（16px 列）。
+func (c *canvas) markDirty(x0, y0, x1, y1 float64) {
+	c.dirty.add(x0, y0, x1, y1)
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	ix0, ix1 := int(math.Floor(x0)), int(math.Ceil(x1))
+	iy0, iy1 := int(math.Floor(y0)), int(math.Ceil(y1))
+	if ix0 < 0 {
+		ix0 = 0
+	}
+	if iy0 < 0 {
+		iy0 = 0
+	}
+	if ix1 > frameW {
+		ix1 = frameW
+	}
+	if iy1 > frameH {
+		iy1 = frameH
+	}
+	if ix0 >= ix1 || iy0 >= iy1 {
+		return
+	}
+	// 向外多标 1 个 tile / 1 行：字体 mask、抗锯齿边缘等实际写入像素可能比
+	// markDirty 的 bbox 多出 1~2px，漏标会导致下帧清不掉、diff 也看不到（残留）。
+	iy0--
+	iy1++
+	if iy0 < 0 {
+		iy0 = 0
+	}
+	if iy1 > frameH {
+		iy1 = frameH
+	}
+	tx0 := ix0 >> 4
+	if tx0 > 0 {
+		tx0--
+	}
+	tx1 := (ix1 - 1) >> 4
+	if tx1 < (frameW-1)>>4 {
+		tx1++
+	}
+	var m0, m1 uint64
+	if tx0 < 64 {
+		e := tx1
+		if e > 63 {
+			e = 63
+		}
+		m0 = ((uint64(1) << uint(e-tx0+1)) - 1) << uint(tx0)
+	}
+	if tx1 >= 64 {
+		sb := tx0
+		if sb < 64 {
+			sb = 64
+		}
+		e := tx1
+		if e > 119 {
+			e = 119
+		}
+		m1 = ((uint64(1) << uint(e-sb+1)) - 1) << uint(sb-64)
+	}
+	for y := iy0; y < iy1; y++ {
+		c.tiles[y][0] |= m0
+		c.tiles[y][1] |= m1
+		c.drawnTiles[y][0] |= m0
+		c.drawnTiles[y][1] |= m1
+	}
+}
+
+// beginFrame 清除上一帧真正画过的 tile 区域（不再清整个 bbox），并把清除范围并入本帧待比较 tile。
+func (c *canvas) beginFrame() {
+	rowB := frameW * 4
+	px := c.img.Pix
+	for y := 0; y < frameH; y++ {
+		b0, b1 := c.prevTiles[y][0], c.prevTiles[y][1]
+		if b0|b1 != 0 {
+			base := y * rowB
+			clearRuns := func(word uint64, wordBase int) {
+				w := word
+				col := 0
+				for w != 0 {
+					tz := bits.TrailingZeros64(w)
+					col += tz
+					w >>= uint(tz)
+					ones := bits.TrailingZeros64(^w)
+					if ones == 0 || ones > 64 {
+						ones = 64
+					}
+					if ones > 64-col {
+						ones = 64 - col
+					}
+					x0 := (wordBase + col) * 16
+					x1 := x0 + ones*16
+					if x0 < frameW {
+						if x1 > frameW {
+							x1 = frameW
+						}
+						clearSpan(px[base+x0*4 : base+x1*4])
+					}
+					if ones >= 64 {
+						break
+					}
+					w >>= uint(ones)
+					col += ones
+				}
+			}
+			clearRuns(b0, 0)
+			clearRuns(b1, 64)
+		}
+		// 上一帧画过、本帧被清成透明的区域，也必须进入本帧 diff 比较/上屏，
+		// 否则上屏侧不知道这里已被清空，画面会残留上一帧内容（胎压/性能窗残留）。
+		c.tiles[y][0] = b0
+		c.tiles[y][1] = b1
+		c.drawnTiles[y][0] = 0
+		c.drawnTiles[y][1] = 0
+	}
+	c.dirty = rect{}
+}
+
+func clearSpan(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+// commitFrame 本帧上屏完成：把本帧 tile 记为上一帧 tile。
+func (c *canvas) commitFrame() {
+	// 只有本帧真正绘制过的区域需要在下一帧清屏；被清掉的旧区域已同步透明，不再重复清。
+	c.prevTiles = c.drawnTiles
+	c.drawnTiles = [frameH][2]uint64{}
+	c.tiles = [frameH][2]uint64{}
+}
+
 // clearRect 只清上一帧画过的区域
 // fillRowBuf 填充用的行缓冲（复用，避免每帧分配）
 var fillRowBuf []byte
@@ -182,6 +325,9 @@ func (c *canvas) clearAll() {
 		p[i] = 0
 	}
 	c.dirty = rect{}
+	c.tiles = [frameH][2]uint64{}
+	c.drawnTiles = [frameH][2]uint64{}
+	c.prevTiles = [frameH][2]uint64{}
 }
 
 // ---------- 字体 ----------
@@ -404,7 +550,7 @@ func (c *canvas) drawText(s string, x, baseline, px float64, col color.RGBA, ali
 		}
 		cur += rw
 	}
-	c.dirty.add(start, baseline-px*1.25, start+w, baseline+px*0.35)
+	c.markDirty(start, baseline-px*1.25, start+w, baseline+px*0.35)
 	return start + w
 }
 
@@ -438,7 +584,7 @@ func (c *canvas) drawLyricText(s string, x, baseline, px float64, col color.RGBA
 	}
 	// 小字号歌词自动走 2x 超采样，大字号单倍（drawRunAA 内部按 px 判断）
 	c.drawRunAA(s, fCJKFull, px*scale, start, baseline, col, false)
-	c.dirty.add(start, baseline-px*1.3, start+w, baseline+px*0.4)
+	c.markDirty(start, baseline-px*1.3, start+w, baseline+px*0.4)
 	return start + w
 }
 
@@ -558,7 +704,7 @@ func (c *canvas) drawLyricWrapped(s string, x, baseline, px, lineH, maxW float64
 			start = x - w/2
 		}
 		c.drawRunAA(ln, fCJKFull, px, start, baseline+float64(i)*lineH, col, false)
-		c.dirty.add(start, baseline+float64(i)*lineH-px*1.3, start+w, baseline+float64(i)*lineH+px*0.4)
+		c.markDirty(start, baseline+float64(i)*lineH-px*1.3, start+w, baseline+float64(i)*lineH+px*0.4)
 	}
 	return len(lines)
 }
@@ -582,7 +728,7 @@ func (c *canvas) hline(x0, x1, y float64, col color.RGBA) {
 	}
 	r := image.Rect(round(x0), round(y), round(x1), round(y)+1).Intersect(c.img.Bounds())
 	draw.Draw(c.img, r, image.NewUniform(col), image.Point{}, draw.Src)
-	c.dirty.add(x0, y, x1, y+1)
+	c.markDirty(x0, y, x1, y+1)
 }
 
 // premul 把非预乘色转成画布要求的预乘 RGBA。
@@ -605,7 +751,7 @@ func premul(c color.RGBA) color.RGBA {
 func (c *canvas) fillRect(x0, y0, x1, y1 float64, col color.RGBA) {
 	col = premul(col)
 	r := image.Rect(round(x0), round(y0), round(x1), round(y1)).Intersect(c.img.Bounds())
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 	if r.Empty() {
 		return
 	}
@@ -652,7 +798,7 @@ func (c *canvas) fillRoundRect(x0, y0, x1, y1, rad float64, col color.RGBA) {
 		r := image.Rect(round(xa), y, round(xb), y+1).Intersect(c.img.Bounds())
 		draw.Draw(c.img, r, image.NewUniform(col), image.Point{}, draw.Src)
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // strokeRoundRect 圆角矩形描边
@@ -744,7 +890,7 @@ func (c *canvas) fillGradientBox(x0, y0, x1, y1 float64, col color.RGBA, a0, a1 
 			c.img.Pix[o+3] = uint8(al)
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // shadeVGrad 竖直方向的"压暗"：把已有像素按 f0→f1 的比例做乘法变暗。
@@ -784,7 +930,7 @@ func (c *canvas) shadeVGrad(x0, y0, x1, y1 float64, f0, f1 float64) {
 			c.img.Pix[o+2] = uint8(float64(c.img.Pix[o+2]) * f)
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // shadeHGrad 水平方向的"压暗"（左边深、右边浅），用法同 shadeVGrad。
@@ -820,7 +966,7 @@ func (c *canvas) shadeHGrad(x0, y0, x1, y1 float64, f0, f1 float64) {
 			c.img.Pix[o+2] = uint8(float64(c.img.Pix[o+2]) * f)
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // drawImgSub 把源的子矩形缩放到目标矩形（drawImg 只能整图缩放，
@@ -834,8 +980,15 @@ func (c *canvas) drawImgSub(src image.Image, sx, sy, sw, sh, dx, dy, dw, dh floa
 	if sr.Empty() || dr.Empty() {
 		return
 	}
-	xdraw.CatmullRom.Scale(c.img, dr, src, sr, draw.Over, nil)
-	c.dirty.add(dx, dy, dx+dw, dy+dh)
+	if sr.Dx() == dr.Dx() && sr.Dy() == dr.Dy() {
+		// 1:1 贴图（功率条素材就是原尺寸叠图）：直接 Over 拷贝。
+		// 原来也走 CatmullRom.Scale——同尺寸时它同样做核卷积 + 每帧分配临时缓冲
+		// （实测每帧约 1MB、加上千次分配），纯属浪费。
+		draw.Draw(c.img, dr, src, sr.Min, draw.Over)
+	} else {
+		xdraw.CatmullRom.Scale(c.img, dr, src, sr, draw.Over, nil)
+	}
+	c.markDirty(dx, dy, dx+dw, dy+dh)
 }
 
 // floorKey 把"会被硬件色键抠掉"的像素抬到刚好不被抠掉的下限。
@@ -865,7 +1018,7 @@ func (c *canvas) floorKey(x0, y0, x1, y1 float64) {
 			}
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // strokeArc 抗锯齿椭圆弧描边（用于盲区提示），角度制（0=右，顺时针向下为正）。
@@ -929,7 +1082,7 @@ func (c *canvas) strokeArc(cx, cy, rx, ry, a0, a1, w float64, col color.RGBA) {
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(cx-arx-m, cy-ary-m, cx+arx+m, cy+ary+m)
+	c.markDirty(cx-arx-m, cy-ary-m, cx+arx+m, cy+ary+m)
 }
 
 // blendPanel 调试面板的深色底
@@ -956,6 +1109,14 @@ func (c *canvas) blendPx(x, y int, col color.RGBA, a int) {
 		a = 255
 	}
 	o := c.img.PixOffset(x, y)
+	if a == 255 {
+		// 全不透明：直接覆写（SDF 内部区域/不透明色块走这里，省 4 次乘除）
+		c.img.Pix[o] = col.R
+		c.img.Pix[o+1] = col.G
+		c.img.Pix[o+2] = col.B
+		c.img.Pix[o+3] = 0xFF
+		return
+	}
 	pr := int(col.R) * a / 255
 	pg := int(col.G) * a / 255
 	pb := int(col.B) * a / 255
@@ -980,6 +1141,90 @@ func rrSDF(px, py, x0, y0, x1, y1, r float64) float64 {
 	return math.Sqrt(dx*dx+dy*dy) - r
 }
 
+// rrSDFFast 与 rrSDF 等价的快速版：直边带 d 只跟到那条边的距离有关（线性，无 sqrt），
+// 只有四角圆角区域才做 sqrt。rrSDF 里直边带之所以是线性的，是因为 cx/cy 的 clamp
+// 在直边带退化为 dx 或 dy 其一为 0：内部恒为 -r，上/下/左/右外边分别是 y0-py、py-y1、
+// x0-px、px-x1。与 rrSDF 逐位一致（等价性测试对照）。
+func rrSDFFast(px, py, x0, y0, x1, y1, r float64) float64 {
+	if r > (x1-x0)/2 {
+		r = (x1 - x0) / 2
+	}
+	if r > (y1-y0)/2 {
+		r = (y1 - y0) / 2
+	}
+	if px >= x0+r && px <= x1-r {
+		if py < y0+r {
+			return y0 - py
+		}
+		if py > y1-r {
+			return py - y1
+		}
+		return -r
+	}
+	if py >= y0+r && py <= y1-r {
+		if px < x0+r {
+			return x0 - px
+		}
+		if px > x1-r {
+			return px - x1
+		}
+		return -r
+	}
+	cx, cy := px, py
+	if cx < x0+r {
+		cx = x0 + r
+	} else if cx > x1-r {
+		cx = x1 - r
+	}
+	if cy < y0+r {
+		cy = y0 + r
+	} else if cy > y1-r {
+		cy = y1 - r
+	}
+	dx, dy := px-cx, py-cy
+	return math.Sqrt(dx*dx+dy*dy) - r
+}
+
+// roundRectInnerX 第 y 行里「距圆角矩形边界至少 s 像素」的内部区间 [ia, ib]（像素索引，
+// 像素中心 = x+0.5）。返回 ok=false 表示该行没有这样的区间。
+//
+// 用途：fill 类（s=1）这些像素的 SDF 距离 d ≤ -1、覆盖率必为 1，可直接整块填色，
+// 不必逐像素算 sqrt；stroke 类（s=w+1）d ≤ -(w+1) 时覆盖率必为 0，可整段跳过。
+// 只化简内区，边界与圆角区域仍走 SDF，结果与逐像素算法一致。
+func roundRectInnerX(y int, x0, y0, x1, y1, r, s float64) (int, int, bool) {
+	if x1 <= x0 || y1 <= y0 || s < 1 {
+		return 0, 0, false
+	}
+	rr := r
+	if hw := (x1 - x0) / 2; rr > hw { // 与 rrSDF 的截断规则一致
+		rr = hw
+	}
+	if hh := (y1 - y0) / 2; rr > hh {
+		rr = hh
+	}
+	if rr < s {
+		// 圆角比内缩量还小（含 r=0 直角）：rrSDF 内部距离是 -r 而非到边距离，
+		// 不满足「d ≤ -s」，整行交回逐像素 SDF。
+		return 0, 0, false
+	}
+	py := float64(y) + 0.5
+	if py < y0+s || py > y1-s {
+		return 0, 0, false
+	}
+	var xa, xb float64
+	if py >= y0+rr && py <= y1-rr {
+		xa, xb = x0+s, x1-s // 直边带：整行宽度内缩 s
+	} else {
+		xa, xb = x0+rr, x1-rr // 圆角带：只有两侧圆心之间才保证 d ≤ -s
+	}
+	ia := int(math.Ceil(xa - 0.5))
+	ib := int(math.Floor(xb - 0.5))
+	if ia > ib {
+		return 0, 0, false
+	}
+	return ia, ib, true
+}
+
 // fillRoundRectAA 抗锯齿填充圆角矩形（r = 宽/2 时就是一个圆）
 func (c *canvas) fillRoundRectAA(x0, y0, x1, y1, r float64, col color.RGBA) {
 	if x1 <= x0 || y1 <= y0 {
@@ -989,15 +1234,21 @@ func (c *canvas) fillRoundRectAA(x0, y0, x1, y1, r float64, col color.RGBA) {
 	ix1, iy1 := int(math.Ceil(x1+1)), int(math.Ceil(y1+1))
 	b := c.img.Bounds()
 	ca := int(col.A)
+	noClip := !c.clipOn
 	for y := iy0; y <= iy1; y++ {
 		if y < b.Min.Y || y >= b.Max.Y {
 			continue
 		}
+		cxa, cxb, hasCore := roundRectInnerX(y, x0, y0, x1, y1, r, 1)
 		for x := ix0; x <= ix1; x++ {
 			if x < b.Min.X || x >= b.Max.X {
 				continue
 			}
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+			if noClip && hasCore && x >= cxa && x <= cxb {
+				c.blendPx(x, y, col, ca) // 内部像素覆盖率恒为 1，免 SDF
+				continue
+			}
+			d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
 			cov := 0.5 - d // d<=-0.5 全覆盖，d>=0.5 全透明
 			if cov <= 0 {
 				continue
@@ -1008,7 +1259,7 @@ func (c *canvas) fillRoundRectAA(x0, y0, x1, y1, r float64, col color.RGBA) {
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 }
 
 // fillRoundRectVGrad 纵向渐变填充圆角矩形（上 top → 下 bottom）。
@@ -1040,11 +1291,17 @@ func (c *canvas) fillRoundRectVGrad(x0, y0, x1, y1, r float64, top, bottom color
 			uint8(float64(top.A) + (float64(bottom.A)-float64(top.A))*t),
 		}
 		ca := int(col.A)
+		noClip := !c.clipOn
+		cxa, cxb, hasCore := roundRectInnerX(y, x0, y0, x1, y1, r, 1)
 		for x := ix0; x <= ix1; x++ {
 			if x < b.Min.X || x >= b.Max.X {
 				continue
 			}
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+			if noClip && hasCore && x >= cxa && x <= cxb {
+				c.blendPx(x, y, col, ca) // 内部像素覆盖率恒为 1，免 SDF
+				continue
+			}
+			d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
 			cov := 0.5 - d
 			if cov <= 0 {
 				continue
@@ -1055,7 +1312,7 @@ func (c *canvas) fillRoundRectVGrad(x0, y0, x1, y1, r float64, top, bottom color
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 }
 
 // strokeRoundRectAA 抗锯齿描边（描边朝内，宽度 w）
@@ -1067,15 +1324,21 @@ func (c *canvas) strokeRoundRectAA(x0, y0, x1, y1, r, w float64, col color.RGBA)
 	ix1, iy1 := int(math.Ceil(x1+1)), int(math.Ceil(y1+1))
 	b := c.img.Bounds()
 	ca := int(col.A)
+	noClip := !c.clipOn
 	for y := iy0; y <= iy1; y++ {
 		if y < b.Min.Y || y >= b.Max.Y {
 			continue
 		}
+		// 环带只有距边界 w+1 以内才可能有覆盖，内部整段跳过（免 SDF）
+		sxa, sxb, hasSkip := roundRectInnerX(y, x0, y0, x1, y1, r, w+1)
 		for x := ix0; x <= ix1; x++ {
 			if x < b.Min.X || x >= b.Max.X {
 				continue
 			}
-			d := rrSDF(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
+			if noClip && hasSkip && x >= sxa && x <= sxb {
+				continue
+			}
+			d := rrSDFFast(float64(x)+0.5, float64(y)+0.5, x0, y0, x1, y1, r)
 			// 环带：-w <= d <= 0；两侧各留 0.5px 渐变
 			cov := math.Min(-d, d+w) + 0.5
 			if cov <= 0 {
@@ -1087,7 +1350,7 @@ func (c *canvas) strokeRoundRectAA(x0, y0, x1, y1, r, w float64, col color.RGBA)
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 }
 
 // ---------- 位图贴图 ----------
@@ -1182,7 +1445,7 @@ func (c *canvas) drawYCbCrOpaque(src *image.YCbCr, x0, y0 int) {
 			o += 4
 		}
 	}
-	c.dirty.add(float64(x0), float64(y0), float64(x0+sw), float64(y0+sh))
+	c.markDirty(float64(x0), float64(y0), float64(x0+sw), float64(y0+sh))
 }
 
 // drawYCbCrFit 把 YCbCr 图按"拉伸铺满"画到整块画布（车机投来 960×360 的帧，
@@ -1253,7 +1516,7 @@ func (c *canvas) drawYCbCrFit(src *image.YCbCr, dw, dh int) {
 			o += 4
 		}
 	}
-	c.dirty.add(0, 0, float64(dw), float64(dh))
+	c.markDirty(0, 0, float64(dw), float64(dh))
 }
 
 // drawImgFit 等比拉伸铺满画布；YCbCr 走快速通道，其余类型回落通用缩放
@@ -1288,10 +1551,57 @@ func (c *canvas) drawImg(src image.Image, x, y, w, h float64) {
 		// 仪表上全屏（1920×720）跑 CatmullRom 每帧要重采样 138 万像素，
 		// 实测会把守护进程拖死，所以充电动画改成离线预渲染成整屏，这里只拷贝。
 		draw.Draw(c.img, dr, src, b.Min, draw.Over)
+	} else if sc := imgScaledCache(src, dr.Dx(), dr.Dy()); sc != nil {
+		// 缩放结果按 (src, 目标尺寸) 缓存：红绿灯灯盘图标每帧都要 200px→48px 重采样，
+		// CatmullRom 每次还分配临时缓冲；缓存后每帧只做一次 Over 拷贝。
+		draw.Draw(c.img, dr, sc, image.Point{}, draw.Over)
 	} else {
 		xdraw.CatmullRom.Scale(c.img, dr, src, b, draw.Over, nil)
 	}
-	c.dirty.add(x, y, x+w, y+h)
+	c.markDirty(x, y, x+w, y+h)
+}
+
+// ---------- 图像缩放缓存 ----------
+
+type imgScaleKey struct {
+	src  image.Image
+	w, h int
+}
+
+var (
+	imgScaleMu    sync.Mutex
+	imgScaleCache = map[imgScaleKey]*image.NRGBA{}
+	imgScaleCap   = 64 // 上限：样式/缩放变化时清空重来，防无限涨
+)
+
+// imgScaledCache 把 src 用 CatmullRom 缩到 w×h 并缓存结果（NRGBA）。
+// src 动态类型不可比较（不能当 map key）时返回 nil，调用方回落直接缩放。
+func imgScaledCache(src image.Image, w, h int) *image.NRGBA {
+	if w <= 0 || h <= 0 || !imgComparable(src) {
+		return nil
+	}
+	k := imgScaleKey{src, w, h}
+	imgScaleMu.Lock()
+	if im, ok := imgScaleCache[k]; ok {
+		imgScaleMu.Unlock()
+		return im
+	}
+	imgScaleMu.Unlock()
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	imgScaleMu.Lock()
+	if len(imgScaleCache) >= imgScaleCap {
+		imgScaleCache = map[imgScaleKey]*image.NRGBA{}
+	}
+	imgScaleCache[k] = dst
+	imgScaleMu.Unlock()
+	return dst
+}
+
+// imgComparable 图像实现能不能当 map key（标准库都是指针类型，可比较）。
+func imgComparable(im image.Image) bool {
+	t := reflect.TypeOf(im)
+	return t != nil && t.Comparable()
 }
 
 // drawImgArrow 只把 src 里的「白色箭头」剪影涂成 col，彩色圆盘部分不参与。
@@ -1312,12 +1622,27 @@ func (c *canvas) drawImgArrow(src image.Image, x, y, w, h float64, col color.RGB
 	sw, sh := float64(b.Dx()), float64(b.Dy())
 	dw, dh := float64(dr.Dx()), float64(dr.Dy())
 	ca := int(col.A)
-	const whiteCut = 0x90 // 三通道最小值的下限（8bit）
+	const whiteCut = 0x90          // 三通道最小值的下限（8bit）
+	nrgba, _ := src.(*image.NRGBA) // 灯盘图标就是 NRGBA：直读 Pix，免每像素 At 接口
 	for py := 0; py < dr.Dy(); py++ {
 		sy := b.Min.Y + int((float64(py)+0.5)*sh/dh)
 		for px := 0; px < dr.Dx(); px++ {
 			sx := b.Min.X + int((float64(px)+0.5)*sw/dw)
-			sr, sg, sb, sa := src.At(sx, sy).RGBA()
+			var sr, sg, sb, sa uint32
+			if nrgba != nil {
+				// 与 color.NRGBA.RGBA() 同样的换算（8bit → 预乘 16bit）
+				o := nrgba.PixOffset(sx, sy)
+				a8 := uint32(nrgba.Pix[o+3])
+				if a8 == 0 {
+					continue
+				}
+				sa = a8 * 0x101
+				sr = uint32(nrgba.Pix[o]) * 0x101 * a8 / 0xff
+				sg = uint32(nrgba.Pix[o+1]) * 0x101 * a8 / 0xff
+				sb = uint32(nrgba.Pix[o+2]) * 0x101 * a8 / 0xff
+			} else {
+				sr, sg, sb, sa = src.At(sx, sy).RGBA()
+			}
 			if sa == 0 {
 				continue
 			}
@@ -1348,5 +1673,5 @@ func (c *canvas) drawImgArrow(src image.Image, x, y, w, h float64, col color.RGB
 			c.img.Pix[o+3] = uint8(a + int(c.img.Pix[o+3])*ia/255)
 		}
 	}
-	c.dirty.add(x, y, x+w, y+h)
+	c.markDirty(x, y, x+w, y+h)
 }

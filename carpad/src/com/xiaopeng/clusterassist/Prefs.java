@@ -43,6 +43,12 @@ public class Prefs {
     public boolean dynPos24 = false;
     /** 动态续航显示在底部数据行（占用 4 槽之一），打开后关闭原厂续航上方显示 */
     public boolean dynBottom = false;
+    /** 动态续航平均能耗改用「车机近百公里平均能耗」（false=仪表平均能耗，默认） */
+    public boolean dynCar100 = false;
+    /** 地图卡片整块重绘（实验）：原厂右侧卡片选「地图」时右侧整块铺地图 + 直通原厂 UI；开启前有免责声明 */
+    public boolean mapRedraw = false;
+    /** 四角 R 角遮罩：屏幕四角圆角外涂黑（还原实车屏幕圆角；黑白两种模式都适配） */
+    public boolean cornerMask = true;
     /** 功率条放右侧（默认左侧） */
     public boolean pwrRight = false;
     /** 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘 */
@@ -143,6 +149,9 @@ public class Prefs {
         p.dynAutoCal = sp.getBoolean("dynAutoCal", true);
         p.dynPos24 = sp.getBoolean("dynPos24", false);
         p.dynBottom = sp.getBoolean("dynBottom", false);
+        p.dynCar100 = sp.getBoolean("dynCar100", false);
+        p.mapRedraw = sp.getBoolean("mapRedraw", false);
+        p.cornerMask = sp.getBoolean("cornerMask", true);
         p.pwrRight = sp.getBoolean("pwrRight", false);
         p.alt = sp.getBoolean("alt", false);
         p.altLeft = sp.getBoolean("altLeft", false);
@@ -217,6 +226,9 @@ public class Prefs {
         e.putBoolean("dynAutoCal", dynAutoCal);
         e.putBoolean("dynPos24", dynPos24);
         e.putBoolean("dynBottom", dynBottom);
+        e.putBoolean("dynCar100", dynCar100);
+        e.putBoolean("mapRedraw", mapRedraw);
+        e.putBoolean("cornerMask", cornerMask);
         e.putBoolean("pwrRight", pwrRight);
         e.putBoolean("alt", alt);
         e.putBoolean("altLeft", altLeft);
@@ -280,6 +292,9 @@ public class Prefs {
         p.dynAutoCal = dynAutoCal;
         p.dynPos24 = dynPos24;
         p.dynBottom = dynBottom;
+        p.dynCar100 = dynCar100;
+        p.mapRedraw = mapRedraw;
+        p.cornerMask = cornerMask;
         p.perfDebug = perfDebug;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
@@ -359,6 +374,9 @@ public class Prefs {
                 + "\"dynAutoCal\":" + dynAutoCal + ","
                 + "\"dynPos24\":" + dynPos24 + ","
                 + "\"dynBottom\":" + dynBottom + ","
+                + "\"dynCar100\":" + dynCar100 + ","
+                + "\"mapRedraw\":" + mapRedraw + ","
+                + "\"cornerMask\":" + cornerMask + ","
                 + "\"pwrLeft\":" + (!pwrRight) + ","
                 + "\"alt\":" + alt + ","
                 + "\"altLeft\":" + altLeft + ","

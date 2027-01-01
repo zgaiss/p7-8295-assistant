@@ -19,6 +19,18 @@ func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
 	prevOn, prevPlugged, prevDone := false, false, false
 	kicked := false
 	for {
+		// 充电动画/充电页只在 P 档运行：非 P 档（行驶挡）不做充电采样（不跑 DBus 探针），
+		// 复位去抖/让出状态，回 P 档后重新按节拍采样判定。
+		if !b.parked() {
+			prevOn, prevPlugged, prevDone, kicked = false, false, false, false
+			b.resetChargeForPark()
+			select {
+			case <-stop:
+				return
+			case <-time.After(chgPollMS * time.Millisecond):
+				continue
+			}
+		}
 		// 事件唤醒只在下一拍生效，不打断 1 秒节拍：去抖按"轮"计数，
 		// 节拍被事件压缩会让 10 轮退出保护提前失效。
 		select {
@@ -49,6 +61,27 @@ func collectChargeLoop(c *busCtx, b *box, stop <-chan struct{}) {
 		case <-time.After(chgPollMS * time.Millisecond):
 		}
 	}
+}
+
+// parked 当前是否 P 档（驻车）。充电动画/充电页只在 P 档运行；
+// 挡位读不到时沿用主循环约定「按驻车处理」（park 缺省 true）。
+func (b *box) parked() bool {
+	s := b.snap()
+	return !s.gearOK || s.gear == 4
+}
+
+// resetChargeForPark 离开 P 档时复位充电页/让出状态机：非 P 档不采样，
+// 旧结论（在充电 / pageOn）不能留着——回 P 档后重新去抖判定，
+// 避免「拔枪后回 P 档还误显示充电页」或「行驶中仍被充电让出」。
+func (b *box) resetChargeForPark() {
+	b.mu.Lock()
+	b.chgOnDeb.reset()
+	b.chgOnLast = false
+	b.chgBlind = 0
+	b.chgPrevOn = false
+	b.chgS = chargeState{}
+	b.s.chg.pageOn = false
+	b.mu.Unlock()
 }
 
 // chgFullMS 整页对账间隔：页面活跃（充电/完成/插枪）时每 30 秒读一次全量，

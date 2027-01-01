@@ -229,7 +229,19 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		bl, _ := c.getI("get_host_eind_lbsd")
 		br, _ := c.getI("get_host_eind_rbsd")
 
+		// TSR 限速：CLUSTER 原厂限速牌。优先 espeed_limit，缺失时用 ind_trs_speed 兜底；
+		// 两个都是 (iii) 结构，callVal 取第 3 项。护栏 10–200，0/异常当作无限速牌。
+		lim, limOK := c.getI("get_host_espeed_limit")
+		if !limOK || lim < 10 || lim > 200 {
+			if trs, ok := c.getI("get_host_eind_trs_speed"); ok && trs >= 10 && trs <= 200 {
+				lim, limOK = trs, true
+			} else {
+				limOK = false
+			}
+		}
+
 		b.mu.Lock()
+		b.s.spdLim, b.s.spdLimOK = int(lim), limOK
 		// 车机推来的 kPa 级胎压优先。总线属性只有 0.1 bar 分辨率（四轮都显示 2.40），
 		// 车机 CarProperty 的 TPMS_PRxx 是 kPa，能到 0.01 bar（2.42/2.39/2.36/2.44）。
 		tpOK := false
@@ -265,10 +277,10 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		// 车内温度：车机 CarProperty 推来的真实车内温度（HVAC_INNER_TEMPERATURE）优先；
 		// 没有时才用仪表总线的空调"设定"温度（host-eac-temp-value）兜底。
 		if b.ext.Cabin != nil && *b.ext.Cabin > -30 && *b.ext.Cabin < 80 {
-			b.s.cabin, b.s.cabinOK = *b.ext.Cabin, true
+			b.s.cabin, b.s.cabinOK, b.s.cabinCar = *b.ext.Cabin, true, true
 			b.cabinFail = 0
 		} else if cabinOK {
-			b.s.cabin, b.s.cabinOK = cabin, true
+			b.s.cabin, b.s.cabinOK, b.s.cabinCar = cabin, true, false
 			b.cabinFail = 0
 		} else {
 			b.cabinFail++
@@ -282,6 +294,7 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		// 总线 SOC 无条件刷新：它是本车唯一稳定来源，ext 只是补充
 		if socLocOK && socLoc >= 0 && socLoc <= 100 {
 			b.s.soc, b.s.socOK = float64(socLoc), true
+			b.s.socLocVal = float64(socLoc)
 		}
 		// 电池容量自校准（真实可用容量，含衰减）。
 		//
@@ -504,12 +517,16 @@ func daemonMain() {
 	go collectFast(c, b, stopc)
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
+	hwmapStart(dir, lg) // 释放并拉起地图硬解助手（VPU JPEG + G2D）；失败时 ecMapLoop 自动回落软件解码
+	defer hwmapStop()
+	startMapUiScanner(lg) // 后台扫描原厂 fb0 直通 UI 像素（缓存），主循环只做 replay
+	go ecMapLoop() // 原厂地图帧源（ECluster 环形缓冲），地图整块重绘用
 	go watchPopup(c, b, stopc)
 	go watchCards(b, lg, stopc)
 	go collectChargeLoop(c, b, stopc)
 	// 导出一次 DBus 属性清单（已存在则跳过），供温度/警示类属性标定
 	go dumpBusProps(c, lg, false)
-	go perfLoop(stopc)
+	go perfLoop(b, stopc) // 仅 features.perfDebug 打开时采样（关闭不读 /proc /sys），1.5s 一次
 
 	// 信号线程：只更新快照，渲染循环下一帧就会用上
 	go func() {
@@ -593,6 +610,9 @@ func daemonMain() {
 	cv := newCanvas()
 	var prev rect
 	first := true
+	mapBaseOn := false
+	var mapBaseSeq uint64
+	var ms mapShow // 地图重绘分区行级上屏状态（见 mapshow_linux.go）
 	screenOn := screenOnInit
 	tAnim := -1.0
 	lastT := time.Now()
@@ -832,10 +852,13 @@ func daemonMain() {
 		// 必须在本轮任何 fb1 操作之前定性——包括下面的几何自愈、applyOn、blit，
 		// 否则会把播放器刚设好的 fb1 mode / 层状态顶掉，两边互相打断。
 		bs := b.snap()
-		// 视频模式的进入条件：真充电，或用户主动打开「充电页调试」。
+		// 充电动画/充电页只在 P 档（驻车）运行：挂 D/N/S 等行驶挡不播视频、不画充电页、
+		// 不采帧；挡位读不到时沿用主循环约定「按驻车处理」（park 缺省 true）。
+		parkNow := !bs.gearOK || bs.gear == 4
+		// 视频模式的进入条件：P 档 且（真充电，或用户主动打开「充电页调试」）。
 		// 调试必须走视频——当前实现就是本地播放器播 charge.pack，调试静态页没有意义
 		// （用户 2026-11-19 明确指出）。文字层由 chargeView 提供，调试时会用演示数据。
-		chgOnNow := (cfg2.Features.ChargePage && bs.chg.pageOn) || cfg2.Features.ChargeDebug
+		chgOnNow := parkNow && ((cfg2.Features.ChargePage && bs.chg.pageOn) || cfg2.Features.ChargeDebug)
 		gearHiddenNow := bs.gearOK && bs.gear == 3
 		wantVideo := cfg2.Enabled && chgOnNow && !gearHiddenNow && videoUsable(dir)
 		// 会话状态机（Issue #7）：进入要满足冷却，退出立即生效但设 5s 冷却。
@@ -907,6 +930,10 @@ func daemonMain() {
 		if cfg2.Features.ChargePage || cfg2.Features.ChargeDebug {
 			hold = false
 		}
+		if !parkNow {
+			// 非 P 档不让出屏幕：原厂充电页只在驻车充电时出现，行驶中让出没有意义。
+			hold = false
+		}
 
 		// fb1 被重置 / 被原厂挪走 / 层被关掉时自动恢复。
 		// 充电让出期间绝不能碰：原厂会把 fb1 切到它自己的尺寸，这时再 ensureMode
@@ -966,7 +993,14 @@ func daemonMain() {
 
 		// 视频模式：动画和文字都由播放器那侧合成，本进程这一轮完全不碰 fb1
 		if videoMode {
+			ecMapActive.Store(false) // 播放器接管整屏：地图工厂停解码
+			ecMapCur.Store(nil)
+			ecMapDropQueue()
 			drawn = drawnState{} // 没画任何浮动卡，别让 status 报上一帧的旧值
+			if mapBaseOn { // 播放器整屏接管：地图底图状态退出，退出视频模式后重铺
+				mapBaseOn = false
+				fb.setMapBase(rect{}, nil)
+			}
 			// ⑦ 缩放动画时钟即便在视频模式也要推进（Issue #7）：
 			// tAnim 供文字层 overlay 的警示条轮播使用；原实现把它放在本 continue
 			// 之后，导致播放期间 tAnim 冻结、警示条不转。这里单独推进它。
@@ -983,7 +1017,14 @@ func daemonMain() {
 
 		// 充电中 / 全局关闭：都不画，保持原厂画面
 		if !cfg2.Enabled || hold {
+			ecMapActive.Store(false) // 关层/充电让出：地图工厂停解码
+			ecMapCur.Store(nil)
+			ecMapDropQueue()
 			drawn = drawnState{}
+			if mapBaseOn { // 关层/充电让出：清掉地图底图状态，恢复时按新帧重铺
+				mapBaseOn = false
+				fb.setMapBase(rect{}, nil)
+			}
 			continue
 		}
 
@@ -1024,8 +1065,8 @@ func daemonMain() {
 		lastT = now
 		tAnim = stepT(tAnim, target, dt, cfg2.Zoom.Ms)
 
-		// 收车机投过来的充电动画帧（一个 stat 的开销；有变化才解码）
-		if (cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug {
+		// 收车机投过来的充电动画帧（一个 stat 的开销；有变化才解码）；只在 P 档。
+		if park && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug) {
 			pollChgFrame(dir)
 		}
 
@@ -1033,7 +1074,7 @@ func daemonMain() {
 		// 仪表全屏重绘一次要 300~450ms，如果被 30fps 的 ticker 一直拖着画，
 		// 整个界面（数字、警示）都会跟着卡；改成"有新帧/数据变了才重绘"之后，
 		// 空闲时几乎不占 CPU，观感才正常。
-		if !hidden && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug) {
+		if !hidden && park && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug) {
 			sig := chargeDrawSig(cfg2, s, tAnim)
 			if chargeActive && sig == lastChargeSig {
 				continue
@@ -1057,10 +1098,9 @@ func daemonMain() {
 			loopMax = 0
 		}
 
-		// 清上一帧区域
+		// 清上一帧真正画过的 tile 区域（不再清整个 bbox，省显存写）
 		tD0 := time.Now()
-		cv.clearRect(prev)
-		cv.dirty = rect{}
+		cv.beginFrame()
 		// 歌词卡片要按原厂底图取色，这里把 fb0 句柄挂上（fb 可能被重开过，每帧赋值）
 		cv.bg = fb.bg
 		tD1 := time.Now()
@@ -1069,25 +1109,88 @@ func daemonMain() {
 		chargeFull := false
 		if !hidden {
 			// 充电页是整屏不透明画面：标记出来，上屏走整块写快路径
-			chargeFull = (cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug
+			chargeFull = park && ((cfg2.Features.ChargePage && s.chg.pageOn) || cfg2.Features.ChargeDebug)
 			paintFrame(cv, cfg2, s, park, tAnim, night)
 			drawn = !cv.dirty.empty()
 		}
 		nd := cv.dirty.clamp()
 		tD2 := time.Now()
 
-		needBlit := !first && (!prev.empty() || !nd.empty())
+		// ---- 地图卡片整块重绘：右侧整块（顶到顶、底到底、右到边） ----
+		// 原厂切卡流程（菜单开着/刚按切卡键）也要计入避让：菜单期 persist.hmi.* 还是旧值，
+		// 只看属性会把地图一直盖在原厂菜单上。
+		if b.pop != nil {
+			cardBusyNow.Store(b.pop.cardSwitchBusy(now))
+		} else {
+			cardBusyNow.Store(false)
+		}
+		// 成品帧工厂开关：只有真要显示地图时才让它解码（以前不管开没开都一直在解）。
+		wanted := !hidden && !chargeFull && mapRedrawWanted(cfg2, s)
+		if !wanted {
+			ecMapActive.Store(false)
+			ecMapCur.Store(nil)
+			ecMapDropQueue()
+		} else {
+			ecMapActive.Store(true)
+		}
+		if mapBaseOn && fb.mapPix == nil { // fb 被重开后映射丢了，下一帧重挂
+			mapBaseOn = false
+			ms.reset()
+		}
+		mapOn := wanted && !cardBusy() && ecMapLatest() != nil
+		mapNewFrame := false
+		mapCleared := false
+		if mapOn {
+			// 从成品帧队列取一帧：刚打开地图立即取，之后按 mapQueueDelay 节流
+			if fr := ecMapPop(!mapBaseOn); fr != nil && (!mapBaseOn || fr.seq != mapBaseSeq) {
+				if !mapBaseOn {
+					ms.reset()
+				}
+				mapBaseOn = true
+				mapBaseSeq = fr.seq
+				fb.setMapBase(mapDstRect(), fr.pix)
+				mapNewFrame = true
+			}
+		}
+		if !mapOn && mapBaseOn {
+			mapBaseOn = false
+			fb.setMapBase(rect{}, nil)
+			mapCleared = true
+		}
+
+		needBlit := !first && (!prev.empty() || !nd.empty() || mapNewFrame || mapCleared)
 		if drawn || needBlit {
 			boxBlit := prev.union(nd).clamp()
+			if mapNewFrame || mapCleared {
+				boxBlit = boxBlit.union(mapDstRect()).clamp()
+			}
 			if chargeFull {
 				fb.blitOpaqueFull(cv)
-			} else if !boxBlit.empty() {
+			} else if !boxBlit.empty() || mapNewFrame {
 				blitW = int(boxBlit.x1 - boxBlit.x0)
 				blitH = int(boxBlit.y1 - boxBlit.y0)
-				fb.blit(cv, boxBlit)
+				if first {
+					ms.reset()
+				}
+				switch {
+				case mapCleared:
+					// 关闭地图/回退原厂：地图区整块重刷成透明 + 当前 UI（forceMap），左半屏按差异补
+					ms.blitDiff(fb, cv, boxBlit, true)
+				case mapBaseOn:
+					if mapNewFrame {
+						// 成品帧纯贴图：地图区整块按行写入（含当前 UI）
+						ms.blitFresh(fb, cv, nd)
+					}
+					// 左半屏 / 地图区 UI 变更按分区行级差异补
+					ms.blitDiff(fb, cv, boxBlit, false)
+				default:
+					// 未开地图：也走分区行级差异（只比较/重刷本帧 tile 脏区），不再整块 blit 全屏 bbox
+					ms.blitDiff(fb, cv, boxBlit, false)
+				}
 			}
 		}
 		tD3 := time.Now()
+		cv.commitFrame()
 		first = false
 		prev = nd
 		if drawn {

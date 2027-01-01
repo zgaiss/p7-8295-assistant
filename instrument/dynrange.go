@@ -3,7 +3,29 @@ package main
 import (
 	"fmt"
 	"image/color"
+	"math"
 )
+
+// 动态续航显示防抖：计算值落在整数边界附近（如 73.5）时，输入微小变化会让
+// 显示在 73/74 两个数之间来回反复跳。这里做滞回：原始值偏离当前显示值
+// 不足 0.85km 就保持上一次显示，超过才切换。
+var (
+	dynShownKm  float64
+	dynShownSet bool
+)
+
+func dynDisplayKm(km float64) float64 {
+	rounded := math.Floor(km + 0.5)
+	if !dynShownSet {
+		dynShownSet = true
+		dynShownKm = rounded
+		return rounded
+	}
+	if math.Abs(km-dynShownKm) >= 0.85 {
+		dynShownKm = rounded
+	}
+	return dynShownKm
+}
 
 // 原厂底部栏实测（1920×720，白天/夜间两张截图分别逐像素量过）：
 //   标签底  只包住 "WLTP" 四个字母（不是整行）
@@ -39,6 +61,7 @@ func paintDynRange(cv *canvas, s snapshot, cfg Config, night bool) {
 	if !ok {
 		return
 	}
+	km = dynDisplayKm(km)
 	dx := 0.0
 	if cfg.Features.DynPos24 {
 		dx = 70 // 24 小时制：原厂 WLTP 整块右移 70px，我们跟着走
@@ -115,14 +138,25 @@ func calcDynRange(s snapshot, cfg Config) (float64, bool) {
 	default:
 		cap = 480 * wltpKwhPer100 / 100
 	}
-	if !s.socOK || !s.avgOK || s.soc <= 0 || s.tripKwh <= 0.1 {
+	if !s.socOK || s.soc <= 0 {
+		return 0, false
+	}
+	// 平均能耗（分母）：默认用仪表本地平均能耗；App 选「车机近百公里」且车机
+	// 推来的 avg100 有效时改用它，拿不到（车机离线/长连接断/旧车机 APK）自动退回仪表值。
+	avg := s.tripKwh
+	avgOK := s.avgOK
+	if cfg.Features.DynCar100 && s.avg100OK {
+		avg = s.avg100
+		avgOK = true
+	}
+	if !avgOK || avg <= 0.1 {
 		return 0, false
 	}
 	// 跟随数据刷新（SOC/能耗都是 2 秒一次，SOC 1% 一格，本身就不会频繁变），
 	// 不做额外节流；数据没变时算出来还是同一个值，画面也不会有可见变化。
 	// 剩余电量(kWh) = SOC% × 容量；续航(km) = 电量 ÷ (kWh/100km) × 100
 	kwh := s.soc / 100.0 * cap
-	km := kwh / s.tripKwh * 100.0
+	km := kwh / avg * 100.0
 	if km <= 0 || km > 1500 { // 异常值：能耗极低时会算出离谱的几百上千公里
 		return 0, false
 	}

@@ -170,12 +170,21 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	// （对齐原厂 charging.kzb 置顶并隐藏底盘的行为）。
 	// 充电页：只在"充电中"或"调试开关打开"时接管。
 	// 调试开关单独生效——之前要求同时打开「充电界面」，用户点了调试看不到效果。
-	if (cfg.Features.ChargePage && s.chg.pageOn) || cfg.Features.ChargeDebug {
+	// 充电页只在 P 档（park=true）接管；非 P 档照常画行车/驻车常规布局。
+	if park && ((cfg.Features.ChargePage && s.chg.pageOn) || cfg.Features.ChargeDebug) {
 		if paintCharge(cv, cfg, s, tAnim) {
 			return
 		}
 		// 没有可用背景（车机断开 / 无帧）：不接管，继续画常规组件，
 		// 让原厂仪表画面露出来，而不是留一片空白。
+	}
+	// 地图卡片整块重绘：原厂右侧 UI 从 fb0 抠亮像素直通（画在地图底之上、
+	// 其余组件之下）。只在有地图帧时画；没有帧时整套重绘回退原厂画面。
+	mapUiNight.Store(night)
+	mapUiWant := mapRedrawWanted(cfg, s) && ecMapLatest() != nil && !cardBusy()
+	mapUiScanActive.Store(mapUiWant)
+	if mapUiWant {
+		paintMapUi(cv, night)
 	}
 	P := pal(night)
 	car := carPark
@@ -258,6 +267,13 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.PerfDebug {
 		paintPerf(cv, cfg, s, night)
 	}
+	// 四角 R 角遮罩最后画：盖住所有组件/地图（黑白两套主题都是黑角）。
+	// 同时把开关传给地图上屏：开圆角时重绘地图左上/左下也加同曲率圆角（不影响渐隐）。
+	cmOn := cfg.Features.cornerMask()
+	mapCornerMask.Store(cmOn)
+	if cmOn {
+		paintCornerMask(cv)
+	}
 }
 
 func paintTPMS(cv *canvas, cfg Config, s snapshot, car carRect, park bool, P palette, night bool) {
@@ -330,7 +346,13 @@ func paintBottom(cv *canvas, cfg Config, s snapshot, P palette, night bool, appl
 		cv.drawBottom("V", x+3, y, 22, P.accent, 1, false)
 	} else if cfg.Features.Cabin && s.cabinOK {
 		x, y := applyT(voltX, voltBottom)
-		x = cv.drawBottom("车内", x, y, 26, P.label, 1, false)
+		// 车机真实车内温度读不到时退回仪表总线的空调设定温度，标签跟着改成「空调」，
+		// 避免把设定温度当成实际车内温度显示。
+		cabinLabel := "车内"
+		if !s.cabinCar {
+			cabinLabel = "空调"
+		}
+		x = cv.drawBottom(cabinLabel, x, y, 26, P.label, 1, false)
 		x = cv.drawBottom(fmt.Sprintf("%.0f", s.cabin), x+10, y, 34, P.value, 1, true)
 		cv.drawBottom("℃", x+3, y, 22, P.accent, 1, false)
 	}
@@ -428,7 +450,7 @@ func bottomValue(s snapshot, id string, cfg Config) (label, val, unit string, ok
 	case "dynRange":
 		// 动态续航：与原厂续航上方那块同源计算，样式沿用底部槽位
 		if km, ok := calcDynRange(s, cfg); ok {
-			return "动态", fmt.Sprintf("%.0f", km), "km", true
+			return "动态", fmt.Sprintf("%.0f", dynDisplayKm(km)), "km", true
 		}
 		return "动态", "--", "km", false
 	}
@@ -575,7 +597,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 		segs = append(segs, struct {
 			text string
 			w    bool
-		}{"h", false})
+		}{"时", false})
 		if mins%60 > 0 {
 			segs = append(segs, struct {
 				text string
@@ -584,7 +606,7 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 			segs = append(segs, struct {
 				text string
 				w    bool
-			}{"m", false})
+			}{"分", false})
 		}
 	} else {
 		segs = append(segs, struct {
@@ -594,13 +616,21 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 		segs = append(segs, struct {
 			text string
 			w    bool
-		}{"m", false})
+		}{"分", false})
 	}
 	navLeft, navOK := navSideLeft(cfg, s)
 	if !navOK {
 		return false
 	}
-	nx1, nx2 := navCardXs(navLeft)
+	var nx1, nx2 float64
+	if mapRedrawWanted(cfg, s) {
+		// 地图重绘开启：右卡底图换成 ECluster 帧，自车小车模在重绘地图中心线
+		// x=(1235+1920)/2=1577.5（原厂地图自车在 1562.5，两卡原本相对它对称）。
+		// 两卡跟着小车模对称重排（1326/1629）；原厂（未重绘）仍用 1311/1614。
+		nx1, nx2 = navCardXsCenter((mapDstX0 + mapDstX1) / 2.0)
+	} else {
+		nx1, nx2 = navCardXs(navLeft)
+	}
 	x, y := applyT(nx1, navCardY)
 	drawCard(cv, x, y, "剩余里程 / 时间", segs, fill, border, label, value, unit)
 
@@ -1216,7 +1246,7 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 		// 当前行超宽优先折行完整显示（不跑马灯、不缩不省）；
 		// 只有行本身折不动（单个词超宽）时，才退回跑马灯兜底。
 		if row.role == 1 && !anim && !hideNext && lyricTextWidth(text, size) > maxW &&
-				cfg.Features.lyricScroll() {
+			cfg.Features.lyricScroll() {
 			off := lyricMarqueeOffset(lyricTextWidth(text, size), maxW, lyrRoll.lineStart, now)
 			cv.drawLyricText(text, x0+pad-off, y, size, col, 1, 0)
 			continue
@@ -1226,7 +1256,9 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 		// 上下两行保持原来的缩字号+省略，三行都居中（align=0，cx 为中心锚点）。
 		if row.role == 1 {
 			maxLines := curLines
-			if maxLines > 3 { maxLines = 3 }
+			if maxLines > 3 {
+				maxLines = 3
+			}
 			cv.drawLyricWrapped(text, cx, y, size, pitch, maxW, col, 0, maxLines)
 		} else if t, sz := fitLyricLineScale(text, size, maxW, 0.8); t != "" {
 			cv.drawLyricText(t, cx, y, sz, col, 0, 0)
