@@ -180,7 +180,10 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	}
 	// 地图卡片整块重绘：原厂右侧 UI 从 fb0 抠亮像素直通（画在地图底之上、
 	// 其余组件之下）。只在有地图帧时画；没有帧时整套重绘回退原厂画面。
-	if mapRedrawWanted(cfg, s) && ecMapLatest() != nil && !cardBusy() {
+	mapUiNight.Store(night)
+	mapUiWant := mapRedrawWanted(cfg, s) && ecMapLatest() != nil && !cardBusy()
+	mapUiScanActive.Store(mapUiWant)
+	if mapUiWant {
 		paintMapUi(cv, night)
 	}
 	P := pal(night)
@@ -1222,7 +1225,7 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 		// 当前行超宽优先折行完整显示（不跑马灯、不缩不省）；
 		// 只有行本身折不动（单个词超宽）时，才退回跑马灯兜底。
 		if row.role == 1 && !anim && !hideNext && lyricTextWidth(text, size) > maxW &&
-				cfg.Features.lyricScroll() {
+			cfg.Features.lyricScroll() {
 			off := lyricMarqueeOffset(lyricTextWidth(text, size), maxW, lyrRoll.lineStart, now)
 			cv.drawLyricText(text, x0+pad-off, y, size, col, 1, 0)
 			continue
@@ -1232,7 +1235,9 @@ func paintMusicCard(cv *canvas, cfg Config, s snapshot, night bool) {
 		// 上下两行保持原来的缩字号+省略，三行都居中（align=0，cx 为中心锚点）。
 		if row.role == 1 {
 			maxLines := curLines
-			if maxLines > 3 { maxLines = 3 }
+			if maxLines > 3 {
+				maxLines = 3
+			}
 			cv.drawLyricWrapped(text, cx, y, size, pitch, maxW, col, 0, maxLines)
 		} else if t, sz := fitLyricLineScale(text, size, maxW, 0.8); t != "" {
 			cv.drawLyricText(t, cx, y, sz, col, 0, 0)

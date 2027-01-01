@@ -1,5 +1,10 @@
 package main
 
+import (
+	"sync"
+	"sync/atomic"
+)
+
 // 地图卡片整块重绘：原厂右侧卡片选中「地图」(0) 且开关打开时，
 // 把 ECluster 的 660×660 小地图帧等比 cover 铺满屏幕右侧整块
 // (1235,0)-(1920,720)，再把原厂叠在右侧的 UI 从 fb0 原位「抠亮像素直通」
@@ -23,12 +28,13 @@ type mapUiZone struct {
 }
 
 // 直通区（2027-01-01 实车 bg 截图逐像素量取，夜/昼两份）：
-//   夜间（底黑≈12）：顶条 亮像素≥30；状态条 亮像素≥40（WLTP 灰底≈55/数字≈200）；
-//                    转向卡 亮像素≥28（卡底≈42/字≈200）
-//   白天（底浅≈230）：统一用暗像素阈值 216——白天原厂 UI 在浅底上：文字/图标 42~124，
-//                    WLTP 灰底标签框 (198,209,225) 亮度≈207（阈值 180 太严会丢掉这个框，
-//                    2027-01-01 实车反馈过），白天该区地图背景 219+ / 空底 230 → 216 不误取；
-//   右上 OSD（音量等）：实车确认位置前先留空
+//
+//	夜间（底黑≈12）：顶条 亮像素≥30；状态条 亮像素≥40（WLTP 灰底≈55/数字≈200）；
+//	                 转向卡 亮像素≥28（卡底≈42/字≈200）
+//	白天（底浅≈230）：统一用暗像素阈值 216——白天原厂 UI 在浅底上：文字/图标 42~124，
+//	                 WLTP 灰底标签框 (198,209,225) 亮度≈207（阈值 180 太严会丢掉这个框，
+//	                 2027-01-01 实车反馈过），白天该区地图背景 219+ / 空底 230 → 216 不误取；
+//	右上 OSD（音量等）：实车确认位置前先留空
 var mapUiZones = []mapUiZone{
 	{mapDstX0, 0, mapDstX1, 60, 30, 216},
 	{1320, 655, mapDstX1, 715, 40, 216},
@@ -46,19 +52,68 @@ func mapRedrawWanted(cfg Config, s snapshot) bool {
 	return cfg.Features.MapRedraw && s.cards.known() && s.cards.R == cardNav
 }
 
+// mapUiZoneCache 一个直通区的扫描结果缓存（zone 局部 RGBA，非前景像素为 0）。
+type mapUiZoneCache struct {
+	pix                    []byte
+	wrote                  bool
+	minx, miny, maxx, maxy int
+}
+
+var (
+	mapUiMu         sync.RWMutex
+	mapUiBufs       [2][]mapUiZoneCache
+	mapUiPub        int
+	mapUiCacheReady bool
+	mapUiCacheNight bool
+	// mapUiScanActive/mapUiNight 由绘制侧更新，linux 后台扫描 goroutine 读取。
+	mapUiScanActive atomic.Bool
+	mapUiNight      atomic.Bool
+)
+
 // paintMapUi 把原厂右侧 UI 像素从 fb0 直通到画布（不透明），背景像素不写 →
 // 由 blit 的透明字节写出地图底。夜间抠「亮像素」（黑底亮字），白天抠「暗像素」
 // （浅底深字）——两套阈值，见 mapUiZones。
 //
-// fb0 是 32bpp mmap 内存：linux 下由 bgFastScan 直接按下标读（cv.bg.at 每像素
-// 一次接口调用+边界检查，11 万像素在仪表 CPU 上要上百毫秒）；非 linux 或拿不到
-// 内存时回落接口逐像素。
+// fb0 是 uncached 显存，全量扫描 11 万像素在仪表上要几十毫秒（实测 50ms+），放在
+// 主循环里会把每帧绘制拖慢。linux 下由后台 mapUiScanLoop 每 ~180ms 扫描一次写进
+// 双缓冲缓存，这里只做一次小内存 replay（copy）；缓存未就绪/非 linux 时回落原来的
+// 直接扫描（cv.bg 接口逐像素）。
 func paintMapUi(cv *canvas, night bool) {
-	if cv.img == nil || cv.bg == nil {
+	if cv.img == nil {
 		return
 	}
 	W := cv.img.Bounds().Dx()
 	px := cv.img.Pix
+	mapUiMu.RLock()
+	if mapUiCacheReady && mapUiCacheNight == night {
+		zones := mapUiBufs[mapUiPub]
+		for i, z := range mapUiZones {
+			zw := z.x1 - z.x0
+			zh := z.y1 - z.y0
+			if i >= len(zones) || zw <= 0 || zh <= 0 || len(zones[i].pix) < zw*zh*4 {
+				continue
+			}
+			y1 := z.y1
+			if y1 > frameH {
+				y1 = frameH
+			}
+			for y := z.y0; y < y1; y++ {
+				dst := (y*W + z.x0) * 4
+				src := (y - z.y0) * zw * 4
+				copy(px[dst:dst+zw*4], zones[i].pix[src:src+zw*4])
+			}
+			if zones[i].wrote {
+				cv.markDirty(float64(zones[i].minx), float64(zones[i].miny),
+					float64(zones[i].maxx+1), float64(zones[i].maxy+1))
+			}
+		}
+		mapUiMu.RUnlock()
+		return
+	}
+	mapUiMu.RUnlock()
+	if cv.bg == nil {
+		return
+	}
 	for _, z := range mapUiZones {
 		thr, dark := z.lum, false
 		if !night {
@@ -104,7 +159,7 @@ func paintMapUi(cv *canvas, night bool) {
 			}
 		}
 		if wrote {
-			cv.dirty.add(float64(minx), float64(miny), float64(maxx+1), float64(maxy+1))
+			cv.markDirty(float64(minx), float64(miny), float64(maxx+1), float64(maxy+1))
 		}
 	}
 }

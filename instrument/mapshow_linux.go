@@ -2,7 +2,10 @@
 
 package main
 
-import "bytes"
+import (
+	"bytes"
+	"math/bits"
+)
 
 // 地图重绘的分区上屏状态（2.25.27「成品帧工厂 + 上屏纯贴图」）。
 //
@@ -60,7 +63,6 @@ func (m *mapShow) blitFresh(fb *fbDev, cv *canvas, nd rect) {
 func (m *mapShow) blitDiff(fb *fbDev, cv *canvas, box rect, forceMap bool) {
 	m.ensure()
 	rowB := frameW * 4
-	split := mapSplitX * 4
 	yA, yB := int(box.y0), int(box.y1)
 	if yA < 0 {
 		yA = 0
@@ -82,8 +84,73 @@ func (m *mapShow) blitDiff(fb *fbDev, cv *canvas, box rect, forceMap bool) {
 	}
 	for y := yA; y < yB; y++ {
 		p0 := y * rowB
-		lchg := !bytes.Equal(cv.img.Pix[p0:p0+split], m.last[p0:p0+split])
-		mchg := forceMap || !bytes.Equal(cv.img.Pix[p0+split:p0+rowB], m.last[p0+split:p0+rowB])
+		lchg := false
+		mchg := forceMap
+		t0 := cv.tiles[y][0]
+		t1 := cv.tiles[y][1]
+		if !(lchg && mchg) && (t0 != 0 || t1 != 0) {
+			cmpPix := func(x0, x1 int) bool {
+				if x0 >= x1 {
+					return false
+				}
+				a := p0 + x0*4
+				b := p0 + x1*4
+				return !bytes.Equal(cv.img.Pix[a:b], m.last[a:b])
+			}
+			checkRun := func(px0, px1 int) {
+				if lchg && mchg {
+					return
+				}
+				if px1 > frameW {
+					px1 = frameW
+				}
+				if px0 < 0 {
+					px0 = 0
+				}
+				if px0 < mapSplitX {
+					le := px1
+					if le > mapSplitX {
+						le = mapSplitX
+					}
+					if !lchg && cmpPix(px0, le) {
+						lchg = true
+					}
+				}
+				if px1 > mapSplitX {
+					ms := px0
+					if ms < mapSplitX {
+						ms = mapSplitX
+					}
+					if !mchg && cmpPix(ms, px1) {
+						mchg = true
+					}
+				}
+			}
+			scanWord := func(word uint64, baseTile int) {
+				w := word
+				col := 0
+				for w != 0 {
+					tz := bits.TrailingZeros64(w)
+					col += tz
+					w >>= uint(tz)
+					ones := bits.TrailingZeros64(^w)
+					if ones == 0 {
+						ones = 64
+					}
+					if ones > 64-col {
+						ones = 64 - col
+					}
+					checkRun((baseTile+col)*16, (baseTile+col+ones)*16)
+					if ones >= 64 {
+						break
+					}
+					w >>= uint(ones)
+					col += ones
+				}
+			}
+			scanWord(t0, 0)
+			scanWord(t1, 64)
+		}
 		if lchg {
 			if leftStart < 0 {
 				leftStart = y

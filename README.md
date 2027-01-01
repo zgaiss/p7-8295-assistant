@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.27）
+# P7 仪表助手 · 源码（v2.25.28）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.27 的完整源码，对应 APK：`P7仪表助手-2.25.27.apk`（versionCode 292）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.28 的完整源码，对应 APK：`P7仪表助手-2.25.28.apk`（versionCode 293）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -28,6 +28,10 @@ sh build-all.sh
 # 产物：dist/P7仪表助手-原生版.apk
 #       dist/仪表端/{p7assist,p7assistctl,p7boot.sh,p7watch.sh,install-autostart.sh,uninstall-autostart.sh}
 ```
+
+地图硬解助手 `instrument/hw/p7maphw` 已预编译随仓库提供，`build-all.sh` 直接把它
+`go:embed` 进 `p7assist`（不需要 Zig）。改动 `instrument/hw/p7maphw.c` 后按
+`instrument/hw/README.md` 重建并提交二进制。
 
 脚本按主机自动选择打包方式，并在动手前检查 JDK / Android SDK 等前置条件：
 
@@ -397,6 +401,18 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       - 地图区上屏 `blitMapReady`：按行成品帧 memcpy + 只在当前脏区 nd 内叠 UI，单遍写 fb1；
         左半屏与地图区按 `mapSplitX=1234` 分域做行级差异，左侧数字刷新不再重扫整行 1920px。
       - `ecMapActive`：只有开关开 + 右卡地图 + 非充电页/倒挡时才解码，不显示地图时不再白占一个核。
+    - 硬件解码链路（v2.25.28）：
+      - 新增内嵌助手 `instrument/hw/p7maphw`（freestanding ARM32，动态链接设备自带
+        `libvpu.so.4` / `libg2d.so.0.8`）：读 ECluster 最新 Baseline JPEG → VPU 硬解 NV12
+        （实测 ~3~5ms/帧）→ G2D 缩放 660×660→685×720 并转 RGB565（~5~7ms）→ 写
+        `/dev/shm/p7maphw.shm` 3 槽环形缓冲；p7assist 的 ecmap 硬解循环消费后做左缘羽化
+        进原有成品帧队列，助手不可用/失败自动回落软件解码（`ecMapLoopSW`）。
+      - 原厂直通 UI（顶条/状态条/转向卡）也改由助手用 G2D 从 fb0 DMA 拷到共享内存
+        （避开 CPU 逐字节读 uncached fb0 的 ~50ms/次），Go 后台扫描缓存后主循环只做内存 replay。
+      - 画布 tile 脏区：canvas 增加 16px 列脏位图，主循环不再清整个 bbox（清 10~20ms→1ms），
+        行级 diff 只比较本帧绘制/清除过的 tile（比较 50ms→约 10ms）。
+      - 实测（停车静止、地图重绘开启）：循环 4.7fps → 17~19fps（20fps 节拍上限），
+        draw 231ms → ~50ms（清 1~2ms / 画 32~42ms / 上屏 9~16ms），解码不再占 CPU。
     - 左缘透明羽化（v2.25.17）：左缘 112px smoothstep k：输出 = 地图色×k + fb0 同坐标色×(1-k)，
       在 `mapblit_linux.go` 的 `blitWithMap` 里做（v2.25.16 的纯色渐隐观感差，废弃）。
     - 上屏快路径 `blitWithMap`（v2.25.17）：先按行铺底（地图行 memcpy/零行），再只对画布 a>0

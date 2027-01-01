@@ -89,12 +89,12 @@ func (g *bgGrid) buildTable() {
 			o11 := (gy1*g.w + gx1[x]) * 3
 			t := tx[x]
 			tx1 := 1 - t
-			r := uint8((float64(g.rgb[o00])*tx1+float64(g.rgb[o10])*t)*u+
-				(float64(g.rgb[o01])*tx1+float64(g.rgb[o11])*t)*ty+0.5)
-			gg := uint8((float64(g.rgb[o00+1])*tx1+float64(g.rgb[o10+1])*t)*u+
-				(float64(g.rgb[o01+1])*tx1+float64(g.rgb[o11+1])*t)*ty+0.5)
-			bb := uint8((float64(g.rgb[o00+2])*tx1+float64(g.rgb[o10+2])*t)*u+
-				(float64(g.rgb[o01+2])*tx1+float64(g.rgb[o11+2])*t)*ty+0.5)
+			r := uint8((float64(g.rgb[o00])*tx1+float64(g.rgb[o10])*t)*u +
+				(float64(g.rgb[o01])*tx1+float64(g.rgb[o11])*t)*ty + 0.5)
+			gg := uint8((float64(g.rgb[o00+1])*tx1+float64(g.rgb[o10+1])*t)*u +
+				(float64(g.rgb[o01+1])*tx1+float64(g.rgb[o11+1])*t)*ty + 0.5)
+			bb := uint8((float64(g.rgb[o00+2])*tx1+float64(g.rgb[o10+2])*t)*u +
+				(float64(g.rgb[o01+2])*tx1+float64(g.rgb[o11+2])*t)*ty + 0.5)
 			col := dither565(color.RGBA{R: r, G: gg, B: bb, A: 255}, x, y)
 			o := base + x*3
 			tbl[o] = col.R
@@ -306,7 +306,7 @@ func (c *canvas) fillRoundRectBgAA(x0, y0, x1, y1, r float64, g *bgGrid) bool {
 			c.bgAAEdge(x, y, x0, y0, x1, y1, r, g, tbl)
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 	return true
 }
 
@@ -377,7 +377,8 @@ func bgAAAt(g *bgGrid, x, y int) (uint8, uint8, uint8, bool) {
 	return out[0], out[1], out[2], true
 }
 
-func maxInt(a, b int) int {	if a > b {
+func maxInt(a, b int) int {
+	if a > b {
 		return a
 	}
 	return b

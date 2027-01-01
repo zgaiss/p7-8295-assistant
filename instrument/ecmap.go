@@ -150,7 +150,16 @@ func ecMapDropQueue() {
 var ecMapActive atomic.Bool
 
 // ecMapLoop 后台持续读环缓冲；有新帧就解码+缩放+发布。
+// ecMapLoop 地图帧后台生产：优先走硬件链路（p7maphw：VPU 硬解 JPEG + G2D 出 565 帧），
+// 不可用/失败时回落原来的软件解码（ECluster JPEG → Go 解码缩放 + 羽化）。
 func ecMapLoop() {
+	if ecMapLoopHW() {
+		return
+	}
+	ecMapLoopSW()
+}
+
+func ecMapLoopSW() {
 	lg := dbgLog() // 写 /data/p7assist/log/hud.log（log.Printf 默认 stderr 在仪表上看不到）
 	// 开机早期 daemon 常比 ECluster/carservice 先起，/dev/shm/carservice/ECluster 还没建出来；
 	// 以前这里打不开就直接 return，导致整个开机周期地图重绘都不可用（2027-01-01 实车踩到：
@@ -509,7 +518,7 @@ func ecDecode565(jpg []byte) []byte {
 			// Y 双线性
 			top := float64(Y[r0+yx])*(1-xb) + float64(Y[r0+xa])*xb
 			bot := float64(Y[r1+yx])*(1-xb) + float64(Y[r1+xa])*xb
-			yi := int32(top*(1-wy)+bot*wy+0.5)
+			yi := int32(top*(1-wy) + bot*wy + 0.5)
 			if yi > 255 {
 				yi = 255
 			}

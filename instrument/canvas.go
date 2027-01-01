@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/draw"
 	"math"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,6 +44,10 @@ const (
 type canvas struct {
 	img   *image.RGBA
 	dirty rect
+	// tiles/prevTiles 按 16px 列的位图记录本帧/上一帧真正被绘制/清除过的像素区域。
+	// 全屏行级 diff 逐字节比较整行太慢（5.5MB/帧），只比较这些 tile 覆盖的区间。
+	tiles     [frameH][2]uint64
+	prevTiles [frameH][2]uint64
 	// ox/oy 是临时绘制偏移，只给 paintLyric 左上角歌词块用（拖动位置）。
 	// 默认 0，其它组件无感知；paintLyric 进入时设置、defer 清零。
 	ox, oy float64
@@ -138,6 +143,118 @@ func newCanvas() *canvas {
 	return &canvas{img: image.NewRGBA(image.Rect(0, 0, frameW, frameH))}
 }
 
+// markDirty 记录一次绘制脏区：更新 dirty bbox 并标记覆盖到的 tile（16px 列）。
+func (c *canvas) markDirty(x0, y0, x1, y1 float64) {
+	c.dirty.add(x0, y0, x1, y1)
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	ix0, ix1 := int(math.Floor(x0)), int(math.Ceil(x1))
+	iy0, iy1 := int(math.Floor(y0)), int(math.Ceil(y1))
+	if ix0 < 0 {
+		ix0 = 0
+	}
+	if iy0 < 0 {
+		iy0 = 0
+	}
+	if ix1 > frameW {
+		ix1 = frameW
+	}
+	if iy1 > frameH {
+		iy1 = frameH
+	}
+	if ix0 >= ix1 || iy0 >= iy1 {
+		return
+	}
+	tx0 := ix0 >> 4
+	tx1 := (ix1 - 1) >> 4
+	var m0, m1 uint64
+	if tx0 < 64 {
+		e := tx1
+		if e > 63 {
+			e = 63
+		}
+		m0 = ((uint64(1) << uint(e-tx0+1)) - 1) << uint(tx0)
+	}
+	if tx1 >= 64 {
+		sb := tx0
+		if sb < 64 {
+			sb = 64
+		}
+		e := tx1
+		if e > 119 {
+			e = 119
+		}
+		m1 = ((uint64(1) << uint(e-sb+1)) - 1) << uint(sb-64)
+	}
+	for y := iy0; y < iy1; y++ {
+		c.tiles[y][0] |= m0
+		c.tiles[y][1] |= m1
+	}
+}
+
+// beginFrame 清除上一帧真正画过的 tile 区域（不再清整个 bbox），并把清除范围并入本帧待比较 tile。
+func (c *canvas) beginFrame() {
+	rowB := frameW * 4
+	px := c.img.Pix
+	for y := 0; y < frameH; y++ {
+		b0, b1 := c.prevTiles[y][0], c.prevTiles[y][1]
+		if b0|b1 != 0 {
+			base := y * rowB
+			clearRuns := func(word uint64, wordBase int) {
+				w := word
+				col := 0
+				for w != 0 {
+					tz := bits.TrailingZeros64(w)
+					col += tz
+					w >>= uint(tz)
+					ones := bits.TrailingZeros64(^w)
+					if ones == 0 || ones > 64 {
+						ones = 64
+					}
+					if ones > 64-col {
+						ones = 64 - col
+					}
+					x0 := (wordBase + col) * 16
+					x1 := x0 + ones*16
+					if x0 < frameW {
+						if x1 > frameW {
+							x1 = frameW
+						}
+						clearSpan(px[base+x0*4 : base+x1*4])
+					}
+					if ones >= 64 {
+						break
+					}
+					w >>= uint(ones)
+					col += ones
+				}
+			}
+			clearRuns(b0, 0)
+			clearRuns(b1, 64)
+		}
+		c.tiles[y][0] = b0
+		c.tiles[y][1] = b1
+	}
+	c.dirty = rect{}
+	c.tiles = [frameH][2]uint64{}
+	c.prevTiles = [frameH][2]uint64{}
+}
+
+func clearSpan(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
+
+// commitFrame 本帧上屏完成：把本帧 tile 记为上一帧 tile。
+func (c *canvas) commitFrame() {
+	c.prevTiles = c.tiles
+}
+
 // clearRect 只清上一帧画过的区域
 // fillRowBuf 填充用的行缓冲（复用，避免每帧分配）
 var fillRowBuf []byte
@@ -184,6 +301,8 @@ func (c *canvas) clearAll() {
 		p[i] = 0
 	}
 	c.dirty = rect{}
+	c.tiles = [frameH][2]uint64{}
+	c.prevTiles = [frameH][2]uint64{}
 }
 
 // ---------- 字体 ----------
@@ -406,7 +525,7 @@ func (c *canvas) drawText(s string, x, baseline, px float64, col color.RGBA, ali
 		}
 		cur += rw
 	}
-	c.dirty.add(start, baseline-px*1.25, start+w, baseline+px*0.35)
+	c.markDirty(start, baseline-px*1.25, start+w, baseline+px*0.35)
 	return start + w
 }
 
@@ -440,7 +559,7 @@ func (c *canvas) drawLyricText(s string, x, baseline, px float64, col color.RGBA
 	}
 	// 小字号歌词自动走 2x 超采样，大字号单倍（drawRunAA 内部按 px 判断）
 	c.drawRunAA(s, fCJKFull, px*scale, start, baseline, col, false)
-	c.dirty.add(start, baseline-px*1.3, start+w, baseline+px*0.4)
+	c.markDirty(start, baseline-px*1.3, start+w, baseline+px*0.4)
 	return start + w
 }
 
@@ -560,7 +679,7 @@ func (c *canvas) drawLyricWrapped(s string, x, baseline, px, lineH, maxW float64
 			start = x - w/2
 		}
 		c.drawRunAA(ln, fCJKFull, px, start, baseline+float64(i)*lineH, col, false)
-		c.dirty.add(start, baseline+float64(i)*lineH-px*1.3, start+w, baseline+float64(i)*lineH+px*0.4)
+		c.markDirty(start, baseline+float64(i)*lineH-px*1.3, start+w, baseline+float64(i)*lineH+px*0.4)
 	}
 	return len(lines)
 }
@@ -584,7 +703,7 @@ func (c *canvas) hline(x0, x1, y float64, col color.RGBA) {
 	}
 	r := image.Rect(round(x0), round(y), round(x1), round(y)+1).Intersect(c.img.Bounds())
 	draw.Draw(c.img, r, image.NewUniform(col), image.Point{}, draw.Src)
-	c.dirty.add(x0, y, x1, y+1)
+	c.markDirty(x0, y, x1, y+1)
 }
 
 // premul 把非预乘色转成画布要求的预乘 RGBA。
@@ -607,7 +726,7 @@ func premul(c color.RGBA) color.RGBA {
 func (c *canvas) fillRect(x0, y0, x1, y1 float64, col color.RGBA) {
 	col = premul(col)
 	r := image.Rect(round(x0), round(y0), round(x1), round(y1)).Intersect(c.img.Bounds())
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 	if r.Empty() {
 		return
 	}
@@ -654,7 +773,7 @@ func (c *canvas) fillRoundRect(x0, y0, x1, y1, rad float64, col color.RGBA) {
 		r := image.Rect(round(xa), y, round(xb), y+1).Intersect(c.img.Bounds())
 		draw.Draw(c.img, r, image.NewUniform(col), image.Point{}, draw.Src)
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // strokeRoundRect 圆角矩形描边
@@ -746,7 +865,7 @@ func (c *canvas) fillGradientBox(x0, y0, x1, y1 float64, col color.RGBA, a0, a1 
 			c.img.Pix[o+3] = uint8(al)
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // shadeVGrad 竖直方向的"压暗"：把已有像素按 f0→f1 的比例做乘法变暗。
@@ -786,7 +905,7 @@ func (c *canvas) shadeVGrad(x0, y0, x1, y1 float64, f0, f1 float64) {
 			c.img.Pix[o+2] = uint8(float64(c.img.Pix[o+2]) * f)
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // shadeHGrad 水平方向的"压暗"（左边深、右边浅），用法同 shadeVGrad。
@@ -822,7 +941,7 @@ func (c *canvas) shadeHGrad(x0, y0, x1, y1 float64, f0, f1 float64) {
 			c.img.Pix[o+2] = uint8(float64(c.img.Pix[o+2]) * f)
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // drawImgSub 把源的子矩形缩放到目标矩形（drawImg 只能整图缩放，
@@ -844,7 +963,7 @@ func (c *canvas) drawImgSub(src image.Image, sx, sy, sw, sh, dx, dy, dw, dh floa
 	} else {
 		xdraw.CatmullRom.Scale(c.img, dr, src, sr, draw.Over, nil)
 	}
-	c.dirty.add(dx, dy, dx+dw, dy+dh)
+	c.markDirty(dx, dy, dx+dw, dy+dh)
 }
 
 // floorKey 把"会被硬件色键抠掉"的像素抬到刚好不被抠掉的下限。
@@ -874,7 +993,7 @@ func (c *canvas) floorKey(x0, y0, x1, y1 float64) {
 			}
 		}
 	}
-	c.dirty.add(x0, y0, x1, y1)
+	c.markDirty(x0, y0, x1, y1)
 }
 
 // strokeArc 抗锯齿椭圆弧描边（用于盲区提示），角度制（0=右，顺时针向下为正）。
@@ -938,7 +1057,7 @@ func (c *canvas) strokeArc(cx, cy, rx, ry, a0, a1, w float64, col color.RGBA) {
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(cx-arx-m, cy-ary-m, cx+arx+m, cy+ary+m)
+	c.markDirty(cx-arx-m, cy-ary-m, cx+arx+m, cy+ary+m)
 }
 
 // blendPanel 调试面板的深色底
@@ -1115,7 +1234,7 @@ func (c *canvas) fillRoundRectAA(x0, y0, x1, y1, r float64, col color.RGBA) {
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 }
 
 // fillRoundRectVGrad 纵向渐变填充圆角矩形（上 top → 下 bottom）。
@@ -1168,7 +1287,7 @@ func (c *canvas) fillRoundRectVGrad(x0, y0, x1, y1, r float64, top, bottom color
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 }
 
 // strokeRoundRectAA 抗锯齿描边（描边朝内，宽度 w）
@@ -1206,7 +1325,7 @@ func (c *canvas) strokeRoundRectAA(x0, y0, x1, y1, r, w float64, col color.RGBA)
 			c.blendPx(x, y, col, int(cov*float64(ca)))
 		}
 	}
-	c.dirty.add(x0-1, y0-1, x1+1, y1+1)
+	c.markDirty(x0-1, y0-1, x1+1, y1+1)
 }
 
 // ---------- 位图贴图 ----------
@@ -1301,7 +1420,7 @@ func (c *canvas) drawYCbCrOpaque(src *image.YCbCr, x0, y0 int) {
 			o += 4
 		}
 	}
-	c.dirty.add(float64(x0), float64(y0), float64(x0+sw), float64(y0+sh))
+	c.markDirty(float64(x0), float64(y0), float64(x0+sw), float64(y0+sh))
 }
 
 // drawYCbCrFit 把 YCbCr 图按"拉伸铺满"画到整块画布（车机投来 960×360 的帧，
@@ -1372,7 +1491,7 @@ func (c *canvas) drawYCbCrFit(src *image.YCbCr, dw, dh int) {
 			o += 4
 		}
 	}
-	c.dirty.add(0, 0, float64(dw), float64(dh))
+	c.markDirty(0, 0, float64(dw), float64(dh))
 }
 
 // drawImgFit 等比拉伸铺满画布；YCbCr 走快速通道，其余类型回落通用缩放
@@ -1414,7 +1533,7 @@ func (c *canvas) drawImg(src image.Image, x, y, w, h float64) {
 	} else {
 		xdraw.CatmullRom.Scale(c.img, dr, src, b, draw.Over, nil)
 	}
-	c.dirty.add(x, y, x+w, y+h)
+	c.markDirty(x, y, x+w, y+h)
 }
 
 // ---------- 图像缩放缓存 ----------
@@ -1478,7 +1597,7 @@ func (c *canvas) drawImgArrow(src image.Image, x, y, w, h float64, col color.RGB
 	sw, sh := float64(b.Dx()), float64(b.Dy())
 	dw, dh := float64(dr.Dx()), float64(dr.Dy())
 	ca := int(col.A)
-	const whiteCut = 0x90 // 三通道最小值的下限（8bit）
+	const whiteCut = 0x90          // 三通道最小值的下限（8bit）
 	nrgba, _ := src.(*image.NRGBA) // 灯盘图标就是 NRGBA：直读 Pix，免每像素 At 接口
 	for py := 0; py < dr.Dy(); py++ {
 		sy := b.Min.Y + int((float64(py)+0.5)*sh/dh)
@@ -1529,5 +1648,5 @@ func (c *canvas) drawImgArrow(src image.Image, x, y, w, h float64, col color.RGB
 			c.img.Pix[o+3] = uint8(a + int(c.img.Pix[o+3])*ia/255)
 		}
 	}
-	c.dirty.add(x, y, x+w, y+h)
+	c.markDirty(x, y, x+w, y+h)
 }

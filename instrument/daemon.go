@@ -517,6 +517,9 @@ func daemonMain() {
 	go collectFast(c, b, stopc)
 	go collectSlow(c, b, stopc)
 	go watchExt(b, stopc)
+	hwmapStart(dir, lg) // 释放并拉起地图硬解助手（VPU JPEG + G2D）；失败时 ecMapLoop 自动回落软件解码
+	defer hwmapStop()
+	startMapUiScanner(lg) // 后台扫描原厂 fb0 直通 UI 像素（缓存），主循环只做 replay
 	go ecMapLoop() // 原厂地图帧源（ECluster 环形缓冲），地图整块重绘用
 	go watchPopup(c, b, stopc)
 	go watchCards(b, lg, stopc)
@@ -1095,10 +1098,9 @@ func daemonMain() {
 			loopMax = 0
 		}
 
-		// 清上一帧区域
+		// 清上一帧真正画过的 tile 区域（不再清整个 bbox，省显存写）
 		tD0 := time.Now()
-		cv.clearRect(prev)
-		cv.dirty = rect{}
+		cv.beginFrame()
 		// 歌词卡片要按原厂底图取色，这里把 fb0 句柄挂上（fb 可能被重开过，每帧赋值）
 		cv.bg = fb.bg
 		tD1 := time.Now()
@@ -1181,11 +1183,13 @@ func daemonMain() {
 					// 左半屏 / 地图区 UI 变更按分区行级差异补
 					ms.blitDiff(fb, cv, boxBlit, false)
 				default:
-					fb.blit(cv, boxBlit)
+					// 未开地图：也走分区行级差异（只比较/重刷本帧 tile 脏区），不再整块 blit 全屏 bbox
+					ms.blitDiff(fb, cv, boxBlit, false)
 				}
 			}
 		}
 		tD3 := time.Now()
+		cv.commitFrame()
 		first = false
 		prev = nd
 		if drawn {
