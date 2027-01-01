@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.xiaopeng.clusterassist"
-    android:versionCode="308"
-    android:versionName="2.25.43">
+    android:versionCode="309"
+    android:versionName="2.25.44">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
 
