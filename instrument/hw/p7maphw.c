@@ -363,44 +363,69 @@ static inline int is_pat(const u8 *p, int i)
 	       p[i + 6] == 0x70 && p[i + 7] == 0x41;
 }
 
-// 返回：0 找到新帧；-1 无新写入(w 未变)；-2 没找到 JPEG 记录
+// 在窗口 g_win（起点 start、长 win，环内回绕已由 ring_read 处理）里从后往前
+// 找最近一条有效 JPEG 记录：u1==u4+12、1024<u4<=200K（太大解不了，留给下一帧）、
+// 记录体以 FFD8 开头。找到返回 0 并填 *out_len。
+static int scan_win(int fd, u32 ring, u32 start, int win, int *out_len)
+{
+	for (int i = win - 8; i >= 4; i--) {
+		if (!is_pat(g_win, i))
+			continue;
+		u32 u1 = le32(g_win + i - 4);
+		u32 u4 = le32(g_win + i + 8);
+		if (u1 != u4 + 12 || u4 <= 1024 || u4 > 200 * 1024)
+			continue;
+		u32 poff = urem32(start + (u32)i + 12, ring);
+		if (ring_read(fd, ring, poff, g_jpg, (long)u4) < 0)
+			continue;
+		if (g_jpg[0] == 0xff && g_jpg[1] == 0xd8) {
+			*out_len = (int)u4;
+			return 0;
+		}
+	}
+	return 1;
+}
+
+// 返回：0 找到（*out_len）；-2 环里找不到任何有效 JPEG 记录
+//
+// 先看 wpos 之前 16K/64K/512K 的快速窗口；都没找到时按 512K 一段往回扫遍整个环
+// ——导航切换时原厂有时会一次性写很大一段数据（实测 w 一次跳 ~590K），最新记录头
+// 落在 512K 之外，只看近窗口会连续 rj=-2（19:23:56 实车踩到，卡约 6 秒）。
 static int read_ec_jpeg(int fd, u32 *out_wpos, int *out_len, int force)
 {
 	u8 h[24];
+	(void)force;
 	if (pread_at(fd, h, 24, 0) < 0)
 		return -2;
 	u32 ring = le32(h + 16);
 	u32 w = le32(h + 20);
-	(void)force;
 	if (ring < (1u << 20))
 		ring = EC_RING_DEF;
 	u32 wpos = urem32(w, ring);
 	*out_wpos = wpos;
-	static const int wins[3] = {16 * 1024, 64 * 1024, 512 * 1024};
+	static const int fast[3] = {16 * 1024, 64 * 1024, 512 * 1024};
 	for (int wi = 0; wi < 3; wi++) {
-		int win = wins[wi];
+		int win = fast[wi];
 		if ((u32)win > ring)
 			win = (int)ring;
 		u32 start = urem32(wpos + ring - (u32)win, ring);
 		if (ring_read(fd, ring, start, g_win, win) < 0)
 			return -2;
-		for (int i = win - 8; i >= 4; i--) {
-			if (!is_pat(g_win, i))
-				continue;
-			u32 u1 = le32(g_win + i - 4);
-			u32 u4 = le32(g_win + i + 8);
-			if (u1 != u4 + 12 || u4 <= 1024 || u4 > MAX_JPEG)
-				continue;
-			u32 poff = urem32(start + (u32)i + 12, ring);
-			if (ring_read(fd, ring, poff, g_jpg, (long)u4) < 0)
-				continue;
-			if (g_jpg[0] == 0xff && g_jpg[1] == 0xd8) {
-				*out_len = (int)u4;
-				return 0;
-			}
-		}
+		if (scan_win(fd, ring, start, win, out_len) == 0)
+			return 0;
 		if ((u32)win >= ring)
-			break;
+			return -2;
+	}
+	for (u32 back = 512 * 1024; back < ring;) {
+		u32 win = 512 * 1024;
+		if (win > ring - back)
+			win = ring - back;
+		u32 start = urem32(wpos + ring - (back + win), ring);
+		if (ring_read(fd, ring, start, g_win, (int)win) < 0)
+			return -2;
+		if (scan_win(fd, ring, start, (int)win, out_len) == 0)
+			return 0;
+		back += win;
 	}
 	return -2;
 }
@@ -612,6 +637,8 @@ int main(int argc, char **argv)
 	u32 activePrev = 0;
 	u32 lastDecAt = 0;
 	u32 uiSeq = 0, lastUiAt = 0;
+	u32 dbgAt = 0;
+	int readFailN = 0;
 	hw_set(H_STATUS, 1);
 	hw_set(H_PRODBEAT, 0);
 	outf("hwmap: ready shm=%x\n", (u32)(unsigned long)g_shm);
@@ -654,13 +681,32 @@ int main(int argc, char **argv)
 		u32 wpos = 0;
 		int jlen = 0;
 		int rj = read_ec_jpeg(ecfd, &wpos, &jlen, force);
+		u32 h = 0;
+		int same = -1;
+		if (rj == 0 && jlen > 0) {
+			h = hash32(g_jpg, (u32)jlen);
+			same = ((int)lastLen == jlen && lastHash == h) ? 1 : 0;
+		}
+		if (now - dbgAt >= 3000000u) {
+			dbgAt = now;
+			outf("hwmap: dbg rj=%d jlen=%d same=%d wpos=%u lastLen=%d failN=%d\n",
+			     rj, jlen, same, wpos, (int)lastLen, readFailN);
+		}
 		if (rj != 0 || jlen <= 0) {
+			readFailN++;
+			if (readFailN >= 40) { // 连续 ~6 秒读不到：重开 ECluster（防原厂重建文件后旧 fd 失效）
+				outf("hwmap: read failed rj=%d x%d, reopen ECluster\n", rj, readFailN);
+				if (ecfd >= 0)
+					sys_close(ecfd);
+				ecfd = (int)sys_open(EC_PATH, 0, 0);
+				readFailN = 0;
+			}
 			lastDecAt = now; // 这轮没读到完整记录：150ms 后再重试
 			sleep_ms(40);
 			continue;
 		}
-		u32 h = hash32(g_jpg, (u32)jlen);
-		if ((int)lastLen == jlen && lastHash == h) {
+		readFailN = 0;
+		if (same) {
 			lastDecAt = now; // 已是上次成功解出的帧：150ms 后再看环里有没有新内容
 			sleep_ms(60);
 			continue;

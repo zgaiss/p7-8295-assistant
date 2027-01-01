@@ -25,6 +25,7 @@ type mapUiZone struct {
 	x0, y0, x1, y1 int
 	lum            int // 夜间：亮像素阈值（lum >= lum 才直通）0..255
 	dayLum         int // 白天：暗像素阈值（lum <= dayLum 才直通）——白天原厂是浅底+深字
+	dx, dy         int // 显示平移（0,0=原位直通）：抠出的前景画到 (x0+dx, y0+dy)
 }
 
 // 直通区（2027-01-01 实车 bg 截图逐像素量取，夜/昼两份）：
@@ -36,9 +37,12 @@ type mapUiZone struct {
 //	                 2027-01-01 实车反馈过），白天该区地图背景 219+ / 空底 230 → 216 不误取；
 //	右上 OSD（音量等）：实车确认位置前先留空
 var mapUiZones = []mapUiZone{
-	{mapDstX0, 0, mapDstX1, 60, 30, 216},
-	{1320, 655, mapDstX1, 715, 40, 216},
-	{1370, 66, 1740, 170, 28, 216},
+	{mapDstX0, 0, mapDstX1, 60, 30, 216, 0, 0},
+	{1320, 655, mapDstX1, 715, 40, 216, 0, 0},
+	// 导航转向卡（灰底引导箭头+距离路名）：原位会压住蓝色引导路线，按用户要求
+	// 平移到重绘地图（x 1235..1920）的顶部居中：卡片 1385..1724 中心 1554.5 →
+	// 地图中心 1577.5，dx=+23；y 不变（顶部，顶条 y<60 下方）。
+	{1370, 66, 1740, 170, 28, 216, 23, 0},
 }
 
 // mapDstRect 地图铺放矩形（屏幕坐标）。
@@ -97,14 +101,43 @@ func paintMapUi(cv *canvas, night bool) {
 			if y1 > frameH {
 				y1 = frameH
 			}
+			if z.dx == 0 && z.dy == 0 {
+				for y := z.y0; y < y1; y++ {
+					dst := (y*W + z.x0) * 4
+					src := (y - z.y0) * zw * 4
+					copy(px[dst:dst+zw*4], zones[i].pix[src:src+zw*4])
+				}
+				if zones[i].wrote {
+					cv.markDirty(float64(zones[i].minx), float64(zones[i].miny),
+						float64(zones[i].maxx+1), float64(zones[i].maxy+1))
+				}
+				continue
+			}
+			// 平移区：只把前景（a!=0）贴到 (x0+dx, y0+dy)，透明部分不动；
+			// 原位置不写 → blit 时该处露出地图底。
+			tx0, ty0 := z.x0+z.dx, z.y0+z.dy
+			if tx0 < 0 || ty0 < 0 || tx0+zw > W || ty0+(y1-z.y0) > frameH {
+				continue
+			}
+			zp := zones[i].pix
 			for y := z.y0; y < y1; y++ {
-				dst := (y*W + z.x0) * 4
 				src := (y - z.y0) * zw * 4
-				copy(px[dst:dst+zw*4], zones[i].pix[src:src+zw*4])
+				dst := ((ty0+y-z.y0)*W + tx0) * 4
+				for xx := 0; xx < zw; xx++ {
+					p := src + xx*4
+					if zp[p+3] == 0 {
+						continue
+					}
+					q := dst + xx*4
+					px[q] = zp[p]
+					px[q+1] = zp[p+1]
+					px[q+2] = zp[p+2]
+					px[q+3] = zp[p+3]
+				}
 			}
 			if zones[i].wrote {
-				cv.markDirty(float64(zones[i].minx), float64(zones[i].miny),
-					float64(zones[i].maxx+1), float64(zones[i].maxy+1))
+				cv.markDirty(float64(zones[i].minx+z.dx), float64(zones[i].miny+z.dy),
+					float64(zones[i].maxx+1+z.dx), float64(zones[i].maxy+1+z.dy))
 			}
 		}
 		mapUiMu.RUnlock()
@@ -115,6 +148,10 @@ func paintMapUi(cv *canvas, night bool) {
 		return
 	}
 	for _, z := range mapUiZones {
+		if z.dx != 0 || z.dy != 0 {
+			// 平移区只走后台缓存 replay（fallback 只会写回原位，短暂闪现旧位置）
+			continue
+		}
 		thr, dark := z.lum, false
 		if !night {
 			thr, dark = z.dayLum, true

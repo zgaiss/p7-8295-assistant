@@ -2,8 +2,6 @@
 
 package main
 
-import "unsafe"
-
 // 地图重绘开启时的上屏快路径（语义与 fb.blit 一致）。
 //
 // 地图帧由后台「帧工厂」产出（mapFrame.pix 是 685×720 的 565 地图底），这里做：
@@ -14,8 +12,9 @@ import "unsafe"
 //      （2027-01-01 实车踩过：分两遍直接写 fb1 会造成细微横线样闪）。
 //
 // 左缘羽化：输出 = 地图色×k + fb0 同坐标色×(1-k)，k 是 smoothstep 0→255。
-// 2.25.30 起不把羽化烘进成品帧，而是每次上屏按当前 fb0 实时混色——原厂背景变了
-// （导航退出/昼夜切换等）只要地图区重刷就立即正确，不会停在旧羽化色上。
+// 2.25.32 起改为「单纯透明羽化」：不再把地图色与 fb0 像素混色（沉浸式融色），
+// 而是在羽化带内按 k 比例用 4×4 Bayer 抖动写透明色键 0——透明像素直接透出
+// 底下原厂 fb0 当前画面（无需读 fb0 算混色，画面也更干净）。
 
 var mapZeroBuf []byte
 
@@ -251,14 +250,13 @@ func (d *fbDev) blitMapReady(cv *canvas, nd rect) {
 	}
 }
 
-// featherRow 实时计算本行左缘羽化：输出 = 地图色×k + 当前 fb0 像素×(1-k)。
-// tmp 已按 [x0,x1) 放好地图底（565，含右段透明/左段透明），只改
-// [mapDstX0, mapDstX0+mapFeatherW) 列。直接读 fb0 的 32 位像素（uncached 显存，
-// 逐字节读 4 次会慢 4 倍）。
+// featherRow 单纯透明羽化：在羽化带内按 k（smoothstep，左 0 → 右 255）用
+// 4×4 Bayer 有序抖动决定每个像素写透明色键 0 还是地图色：
+//
+//	k 越小透明像素越多（完全透出底下 fb0 原厂画面），k=255 全为地图像素。
+//
+// 不需要读 fb0 混色；地图像素若算出来是 0 要改成 1，避免被色键当透明。
 func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
-	if d.bg == nil {
-		return
-	}
 	bx0 := x0
 	if bx0 < mapDstX0 {
 		bx0 = mapDstX0
@@ -270,35 +268,24 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 	if bx0 >= bx1 {
 		return
 	}
-	if b := d.bg; b != nil && b.mem != nil && b.lineLen > 0 {
-		rowOff := y * b.lineLen
-		if rowOff+bx1*4 <= len(b.mem) {
-			mem := b.mem
-			for x := bx0; x < bx1; x++ {
-				k := int(mapFeatherK[x-mapDstX0])
-				if k >= 255 {
-					continue
-				}
-				p := (x - x0) * 2
-				v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
-				v32 := *(*uint32)(unsafe.Pointer(&mem[rowOff+x*4]))
-				br := uint8(v32 >> b.rOff)
-				bgv := uint8(v32 >> b.gOff)
-				bbv := uint8(v32 >> b.bOff)
-				mr := int(exp5[(v>>11)&0x1F])
-				mg := int(exp6[(v>>5)&0x3F])
-				mb := int(exp5[v&0x1F])
-				r := uint8((mr*k + int(br)*(255-k) + 127) / 255)
-				g := uint8((mg*k + int(bgv)*(255-k) + 127) / 255)
-				bl := uint8((mb*k + int(bbv)*(255-k) + 127) / 255)
-				nv := pack565(r, g, bl)
-				if nv == 0 {
-					nv = 1
-				}
-				tmp[p] = byte(nv)
-				tmp[p+1] = byte(nv >> 8)
+	for x := bx0; x < bx1; x++ {
+		k := int(mapFeatherK[x-mapDstX0])
+		if k >= 255 {
+			continue
+		}
+		p := (x - x0) * 2
+		if int(mapBayer4[(y&3)<<2|(x&3)])*16+8 < k {
+			v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
+			if v == 0 {
+				tmp[p] = 1
+				tmp[p+1] = 0
 			}
-			return
+		} else {
+			tmp[p] = 0
+			tmp[p+1] = 0
 		}
 	}
 }
+
+// mapBayer4 4×4 Bayer 有序抖动矩阵（阈值 0..15）。
+var mapBayer4 = [16]uint8{0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5}
