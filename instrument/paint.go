@@ -267,6 +267,10 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.PerfDebug {
 		paintPerf(cv, cfg, s, night)
 	}
+	// 四角 R 角遮罩最后画：盖住所有组件/地图（黑白两套主题都是黑角）
+	if cfg.Features.cornerMask() {
+		paintCornerMask(cv)
+	}
 }
 
 func paintTPMS(cv *canvas, cfg Config, s snapshot, car carRect, park bool, P palette, night bool) {

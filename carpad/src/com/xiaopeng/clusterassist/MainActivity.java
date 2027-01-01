@@ -653,6 +653,7 @@ public class MainActivity extends Activity {
         group(contentRoot,"红绿灯",trafficRows);
         group(contentRoot,"红绿灯自检",debug,"红绿灯自检");
         group(layout,"原厂弹窗避让",display,"原厂弹窗避让");
+        group(layout,"四角 R 角",display,"四角 R 角");
         musicTieCard=group(contentRoot,"音乐卡兼容设置",musicTie);
 
         LinearLayout health=sectionPage(17,"连接健康","数据发送、仪表回传和数据代理分别判断。");
@@ -1274,6 +1275,14 @@ public class MainActivity extends Activity {
                         + "判定在仪表本地读 ECluster DBus（不是车机 adb），总线异常时自动放行，不会让卡片永久消失。",
                 prefs.popupHide,
                 new Setter() { @Override public void set(boolean v) { prefs.popupHide = v; } }));
+
+        // 四角 R 角遮罩：屏幕四角圆角（还原实车面板圆角，黑白模式都适配）
+        p.addView(ui.group("四角 R 角"));
+        p.addView(toggle("四角圆角遮罩", "默认开",
+                "仪表四角加 R 角遮罩（圆角外涂黑），还原实车屏幕圆角。"
+                        + "夜间黑底几乎无痕，白天浅底呈现屏幕边框圆角。",
+                prefs.cornerMask,
+                new Setter() { @Override public void set(boolean v) { prefs.cornerMask = v; } }));
 
         p.addView(ui.hint("没有有效胎压 / 胎温时整块不画，不会显示 0 或占位"));
         return p;

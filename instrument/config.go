@@ -115,7 +115,10 @@ type FeatureCfg struct {
 	// 转向提示卡）从 fb0 抠亮像素直通叠回原位（见 ecmap.go / mapredraw.go）。
 	// 默认关；App 端开启前会弹免责声明与警告。
 	MapRedraw bool `json:"mapRedraw"`
-	Debug     bool `json:"debug"` // 调试信息
+	// CornerMask 四角 R 角遮罩：屏幕四角圆角外涂黑（还原实车屏幕圆角，黑白模式都适配）。
+	// 默认开；指针区分「旧配置缺字段」和「明确关掉」。
+	CornerMask *bool `json:"cornerMask"`
+	Debug      bool  `json:"debug"` // 调试信息
 }
 
 type ZoomCfg struct {
@@ -187,6 +190,9 @@ func (f FeatureCfg) popupHide() bool   { return f.PopupHide == nil || *f.PopupHi
 func (f FeatureCfg) lyricScroll() bool { return f.LyricScroll == nil || *f.LyricScroll }
 func (f FeatureCfg) lyricCard() bool   { return f.LyricCard == nil || *f.LyricCard }
 
+// cornerMask 四角 R 角遮罩：缺失（旧 config.json）按开。
+func (f FeatureCfg) cornerMask() bool { return f.CornerMask == nil || *f.CornerMask }
+
 // pwrLeft 功率条是否在左侧。缺失按左（旧配置没有该字段）。
 func (f FeatureCfg) pwrLeft() bool { return f.PwrLeft == nil || *f.PwrLeft }
 
@@ -197,7 +203,7 @@ func (f FeatureCfg) altLeft() bool {
 	}
 	return !f.pwrLeft()
 }
-func (c Config) lyricLeft() bool       { return c.LyricLeft == nil || *c.LyricLeft }
+func (c Config) lyricLeft() bool { return c.LyricLeft == nil || *c.LyricLeft }
 
 func boolPtr(b bool) *bool { return &b }
 
@@ -221,6 +227,7 @@ func defaultConfig() Config {
 			PopupHide:   boolPtr(true),
 			LyricScroll: boolPtr(true),
 			LyricCard:   boolPtr(true),
+			CornerMask:  boolPtr(true),
 			Trip:        TripCfg{Dist: true, Time: true, Speed: true, Kwh: true},
 			Debug:       false,
 		},
@@ -493,7 +500,7 @@ type ExtTL struct {
 
 // ExtAppt 预约充电开始时间（时/分）
 type ExtAppt struct {
-	On  bool      `json:"on"`  // 预约开关（TBOX_APPOINT_CHG_SET[0] != 0）
+	On  bool      `json:"on"` // 预约开关（TBOX_APPOINT_CHG_SET[0] != 0）
 	H   int       `json:"h"`
 	M   int       `json:"m"`
 	Raw []float64 `json:"raw"` // 原始数组，诊断用
@@ -591,16 +598,16 @@ type statusDoc struct {
 	TpmsSrc       string    `json:"tpmsSrc"` // bus=仪表总线(0.1bar) / car=车机CarProperty(0.01bar)
 	Temp          []float64 `json:"temp"`    // ℃，无效为 -999
 	Volt          float64   `json:"volt"`
-	PwrRaw        float64   `json:"pwrRaw"`  // 瞬时功率原始读数（诊断用）
+	PwrRaw        float64   `json:"pwrRaw"` // 瞬时功率原始读数（诊断用）
 	SOC           float64   `json:"soc"`
 	SocLoc        float64   `json:"socLoc"` // 诊断：本地总线 socdisp 读到的 SOC
 	SocExt        float64   `json:"socExt"` // 诊断：车机 ext 推来的 SOC（-1=未收到）
 	SOCOK         bool      `json:"socOk"`
 	DynCap        float64   `json:"dynCap"`
 	DynCapOK      bool      `json:"dynCapOk"`
-	PwrOK         bool      `json:"pwrOk"`   // 标量读取是否成功
-	PwrArr        []float64 `json:"pwrArr"`  // 数组解包结果（诊断用）
-	AltM          float64   `json:"altM"`    // 海拔 m（-99999=无效）
+	PwrOK         bool      `json:"pwrOk"`  // 标量读取是否成功
+	PwrArr        []float64 `json:"pwrArr"` // 数组解包结果（诊断用）
+	AltM          float64   `json:"altM"`   // 海拔 m（-99999=无效）
 	ChgRawVolt    []float64 `json:"chgVoltArr"`
 	ChgRawCur     []float64 `json:"chgCurArr"`
 	ChgRawPow     []float64 `json:"chgPowArr"`
@@ -609,7 +616,7 @@ type statusDoc struct {
 	ChgApptOn     bool      `json:"chgApptOn"`
 	ChgApptM      int       `json:"chgApptM"`
 	ChgPageOn     bool      `json:"chgPageOn"`
-	AltOK         bool      `json:"altOk"`   // 海拔是否有效
+	AltOK         bool      `json:"altOk"` // 海拔是否有效
 	Cabin         float64   `json:"cabin"`
 	TripKm        float64   `json:"tripKm"`
 	TripMin       float64   `json:"tripMin"`

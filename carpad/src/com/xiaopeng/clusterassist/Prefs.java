@@ -45,6 +45,8 @@ public class Prefs {
     public boolean dynBottom = false;
     /** 地图卡片整块重绘（实验）：原厂右侧卡片选「地图」时右侧整块铺地图 + 直通原厂 UI；开启前有免责声明 */
     public boolean mapRedraw = false;
+    /** 四角 R 角遮罩：屏幕四角圆角外涂黑（还原实车屏幕圆角；黑白两种模式都适配） */
+    public boolean cornerMask = true;
     /** 功率条放右侧（默认左侧） */
     public boolean pwrRight = false;
     /** 海拔高度仪：车机 GPS 高程，经长连接推仪表画在屏幕边缘 */
@@ -146,6 +148,7 @@ public class Prefs {
         p.dynPos24 = sp.getBoolean("dynPos24", false);
         p.dynBottom = sp.getBoolean("dynBottom", false);
         p.mapRedraw = sp.getBoolean("mapRedraw", false);
+        p.cornerMask = sp.getBoolean("cornerMask", true);
         p.pwrRight = sp.getBoolean("pwrRight", false);
         p.alt = sp.getBoolean("alt", false);
         p.altLeft = sp.getBoolean("altLeft", false);
@@ -221,6 +224,7 @@ public class Prefs {
         e.putBoolean("dynPos24", dynPos24);
         e.putBoolean("dynBottom", dynBottom);
         e.putBoolean("mapRedraw", mapRedraw);
+        e.putBoolean("cornerMask", cornerMask);
         e.putBoolean("pwrRight", pwrRight);
         e.putBoolean("alt", alt);
         e.putBoolean("altLeft", altLeft);
@@ -285,6 +289,7 @@ public class Prefs {
         p.dynPos24 = dynPos24;
         p.dynBottom = dynBottom;
         p.mapRedraw = mapRedraw;
+        p.cornerMask = cornerMask;
         p.perfDebug = perfDebug;
         p.tpmsHi = tpmsHi; p.tripDist = tripDist; p.tripTime = tripTime;
         p.tripSpeed = tripSpeed; p.tripKwh = tripKwh; p.debug = debug;
@@ -365,6 +370,7 @@ public class Prefs {
                 + "\"dynPos24\":" + dynPos24 + ","
                 + "\"dynBottom\":" + dynBottom + ","
                 + "\"mapRedraw\":" + mapRedraw + ","
+                + "\"cornerMask\":" + cornerMask + ","
                 + "\"pwrLeft\":" + (!pwrRight) + ","
                 + "\"alt\":" + alt + ","
                 + "\"altLeft\":" + altLeft + ","
