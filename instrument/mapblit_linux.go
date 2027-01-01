@@ -257,6 +257,12 @@ func (d *fbDev) blitMapReady(cv *canvas, nd rect) {
 //
 // 不需要读 fb0 混色；地图像素若算出来是 0 要改成 1，避免被色键当透明。
 func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
+	// 圆角模式：整张地图做成内缩的圆角卡片（四边露出原厂底图 + 1px 描边），
+	// 由 cardRow 处理整行；非圆角模式走下面原 112px Bayer 抖动渐隐。
+	if mapCornerMask.Load() {
+		d.cardRow(tmp, y, x0, x1)
+		return
+	}
 	bx0 := x0
 	if bx0 < mapDstX0 {
 		bx0 = mapDstX0
@@ -266,42 +272,6 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 		bx1 = mapDstX0 + mapFeatherW
 	}
 	if bx0 >= bx1 {
-		return
-	}
-	// 圆角模式（「四角圆角遮罩」开启）：不做左缘渐隐——地图左缘直接硬切，
-	// 只把左上/左下角裁成同曲率（cornerMaskR）圆角，圆角外写透明色键透出 fb0。
-	// 关闭圆角遮罩：恢复原来的左缘 112px Bayer 抖动渐隐（见下）。
-	if mapCornerMask.Load() {
-		if y >= cornerMaskR && y < frameH-cornerMaskR {
-			return
-		}
-		cy := float64(cornerMaskR)
-		if y >= frameH-cornerMaskR {
-			cy = float64(frameH - cornerMaskR)
-		}
-		cx := float64(mapDstX0 + cornerMaskR)
-		cr2 := float64(cornerMaskR * cornerMaskR)
-		cornerX1 := mapDstX0 + cornerMaskR
-		for x := bx0; x < bx1 && x < cornerX1; x++ {
-			p := (x - x0) * 2
-			// 4×4 子采样统计圆角外覆盖率 cov（0..16）；边界按 Bayer 抖动透明
-			cov := 0
-			for sy := 0; sy < 4; sy++ {
-				py := float64(y) + (float64(sy)+0.5)*0.25
-				dy := py - cy
-				for sx := 0; sx < 4; sx++ {
-					px := float64(x) + (float64(sx)+0.5)*0.25
-					dx := px - cx
-					if dx*dx+dy*dy > cr2 {
-						cov++
-					}
-				}
-			}
-			if cov == 16 || (cov > 0 && int(mapBayer4[(y&3)<<2|(x&3)]) < cov) {
-				tmp[p] = 0
-				tmp[p+1] = 0
-			}
-		}
 		return
 	}
 	for x := bx0; x < bx1; x++ {
@@ -319,6 +289,104 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 		} else {
 			tmp[p] = 0
 			tmp[p+1] = 0
+		}
+	}
+}
+
+// 圆角模式的地图卡片：地图整体内缩 mapCardInset px（四边露出原厂 fb0 底图），
+// 圆角半径同仪表 R 角（cornerMaskR），卡片内缘 1px 立体描边（夜间亮灰高光、
+// 白天深灰细线）。非圆角模式不内缩、不描边（保持铺满 + 抖动渐隐）。
+const mapCardInset = 8
+
+// cardRow 圆角模式的地图行处理（覆盖整行地图区 [max(x0,mapDstX0), x1)）：
+//   - 卡片外（内缩后外框之外、圆角之外）写透明色键 0 → 透出原厂 fb0；
+//   - 卡片内缘 1px 与圆角弧 1px 描边（4×4 超采样抗锯齿）；
+//   - 其余保持地图像素不动。
+func (d *fbDev) cardRow(tmp []byte, y, x0, x1 int) {
+	ix0 := mapDstX0 + mapCardInset
+	iy0 := mapCardInset
+	ix1 := mapDstX1 - mapCardInset
+	iy1 := frameH - mapCardInset
+	// 描边色在此处算（不能放包级 var：pack565 依赖 init() 里才填好的 code5/code6 表，
+	// 包级变量初始化早于 init，会得到 0=色键透明）。
+	stroke := pack565(112, 120, 132)
+	if mapUiNight.Load() {
+		stroke = pack565(188, 198, 212)
+	}
+	c0 := x0
+	if c0 < mapDstX0 {
+		c0 = mapDstX0
+	}
+	if c0 >= x1 {
+		return
+	}
+	if y < iy0 || y >= iy1 {
+		for x := c0; x < x1; x++ {
+			p := (x - x0) * 2
+			tmp[p] = 0
+			tmp[p+1] = 0
+		}
+		return
+	}
+	const R = cornerMaskR
+	for x := c0; x < x1; x++ {
+		p := (x - x0) * 2
+		if x < ix0 || x >= ix1 {
+			tmp[p] = 0
+			tmp[p+1] = 0
+			continue
+		}
+		// 四个圆角块：R×R 内用 4×4 子采样按到角圆心距离判定内/外/描边
+		inCorner := false
+		ccx, ccy := 0.0, 0.0
+		switch {
+		case x < ix0+R && y < iy0+R:
+			ccx, ccy, inCorner = float64(ix0+R), float64(iy0+R), true
+		case x >= ix1-R && y < iy0+R:
+			ccx, ccy, inCorner = float64(ix1-R), float64(iy0+R), true
+		case x < ix0+R && y >= iy1-R:
+			ccx, ccy, inCorner = float64(ix0+R), float64(iy1-R), true
+		case x >= ix1-R && y >= iy1-R:
+			ccx, ccy, inCorner = float64(ix1-R), float64(iy1-R), true
+		}
+		if inCorner {
+			rf := float64(R)
+			r1 := rf - 1.0
+			covIn, covStroke := 0, 0
+			for sy := 0; sy < 4; sy++ {
+				py := float64(y) + (float64(sy)+0.5)*0.25 - ccy
+				for sx := 0; sx < 4; sx++ {
+					px := float64(x) + (float64(sx)+0.5)*0.25 - ccx
+					dd := px*px + py*py
+					if dd <= rf*rf {
+						covIn++
+						if dd > r1*r1 {
+							covStroke++
+						}
+					}
+				}
+			}
+			if covIn == 0 {
+				tmp[p] = 0
+				tmp[p+1] = 0
+				continue
+			}
+			bay := int(mapBayer4[(y&3)<<2|(x&3)])
+			if covStroke > 0 && (covStroke >= 8 || bay < covStroke) {
+				tmp[p] = byte(stroke)
+				tmp[p+1] = byte(stroke >> 8)
+				continue
+			}
+			if covIn < 16 && bay < 16-covIn {
+				tmp[p] = 0
+				tmp[p+1] = 0
+			}
+			continue
+		}
+		// 直边 1px 描边（角块已在上分支处理）
+		if y == iy0 || y == iy1-1 || x == ix0 || x == ix1-1 {
+			tmp[p] = byte(stroke)
+			tmp[p+1] = byte(stroke >> 8)
 		}
 	}
 }
