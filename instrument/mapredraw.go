@@ -40,9 +40,10 @@ var mapUiZones = []mapUiZone{
 	{mapDstX0, 0, mapDstX1, 60, 30, 216, 0, 0},
 	{1320, 655, mapDstX1, 715, 40, 216, 0, 0},
 	// 导航转向卡（灰底引导箭头+距离路名）：原位会压住蓝色引导路线，按用户要求
-	// 平移到重绘地图（x 1235..1920）的顶部居中：卡片 1385..1724 中心 1554.5 →
-	// 地图中心 1577.5，dx=+23；y 不变（顶部，顶条 y<60 下方）。
-	{1370, 66, 1740, 170, 28, 216, 23, 0},
+	// 水平居中于重绘地图（x 1235..1920：卡片中心 1554.5 → 1577.5，dx=+23），
+	// 并顶格贴屏幕顶部（卡片顶 77 → 0，dy=-77）。顶部 0..60 与原厂顶条直通区
+	// 重叠，paintMapUi 先画平移区再画原位区，让顶条（红色 P 图标等）盖在卡上。
+	{1370, 66, 1740, 170, 28, 216, 23, -77},
 }
 
 // mapDstRect 地图铺放矩形（屏幕坐标）。
@@ -91,53 +92,78 @@ func paintMapUi(cv *canvas, night bool) {
 	mapUiMu.RLock()
 	if mapUiCacheReady && mapUiCacheNight == night {
 		zones := mapUiBufs[mapUiPub]
-		for i, z := range mapUiZones {
-			zw := z.x1 - z.x0
-			zh := z.y1 - z.y0
-			if i >= len(zones) || zw <= 0 || zh <= 0 || len(zones[i].pix) < zw*zh*4 {
-				continue
-			}
-			y1 := z.y1
-			if y1 > frameH {
-				y1 = frameH
-			}
-			if z.dx == 0 && z.dy == 0 {
+		// 两遍：先画有平移的区（转向卡），再画原位区（顶条/状态条）——卡贴顶后顶条
+		// 的 P 图标等要盖在卡上，不能丢。
+		for pass := 0; pass < 2; pass++ {
+			for i, z := range mapUiZones {
+				shifted := z.dx != 0 || z.dy != 0
+				if (pass == 0) != shifted {
+					continue
+				}
+				zw := z.x1 - z.x0
+				zh := z.y1 - z.y0
+				if i >= len(zones) || zw <= 0 || zh <= 0 || len(zones[i].pix) < zw*zh*4 {
+					continue
+				}
+				y1 := z.y1
+				if y1 > frameH {
+					y1 = frameH
+				}
+				if !shifted {
+					// 原位区也只贴前景（a!=0）：顶条区要盖在平移过来的转向卡上，
+					// 不能把透明像素写成 0 把卡片抹掉。
+					zp := zones[i].pix
+					for y := z.y0; y < y1; y++ {
+						src := (y - z.y0) * zw * 4
+						dst := (y*W + z.x0) * 4
+						for xx := 0; xx < zw; xx++ {
+							p := src + xx*4
+							if zp[p+3] == 0 {
+								continue
+							}
+							q := dst + xx*4
+							px[q] = zp[p]
+							px[q+1] = zp[p+1]
+							px[q+2] = zp[p+2]
+							px[q+3] = zp[p+3]
+						}
+					}
+					if zones[i].wrote {
+						cv.markDirty(float64(zones[i].minx), float64(zones[i].miny),
+							float64(zones[i].maxx+1), float64(zones[i].maxy+1))
+					}
+					continue
+				}
+				// 平移区：只把前景（a!=0）贴到 (x0+dx, y0+dy)，透明部分不动；
+				// 原位置不写 → blit 时该处露出地图底。允许目标 y 越出屏幕上沿（贴顶裁剪）。
+				tx0, ty0 := z.x0+z.dx, z.y0+z.dy
+				if tx0 < 0 || tx0+zw > W {
+					continue
+				}
+				zp := zones[i].pix
 				for y := z.y0; y < y1; y++ {
-					dst := (y*W + z.x0) * 4
-					src := (y - z.y0) * zw * 4
-					copy(px[dst:dst+zw*4], zones[i].pix[src:src+zw*4])
-				}
-				if zones[i].wrote {
-					cv.markDirty(float64(zones[i].minx), float64(zones[i].miny),
-						float64(zones[i].maxx+1), float64(zones[i].maxy+1))
-				}
-				continue
-			}
-			// 平移区：只把前景（a!=0）贴到 (x0+dx, y0+dy)，透明部分不动；
-			// 原位置不写 → blit 时该处露出地图底。
-			tx0, ty0 := z.x0+z.dx, z.y0+z.dy
-			if tx0 < 0 || ty0 < 0 || tx0+zw > W || ty0+(y1-z.y0) > frameH {
-				continue
-			}
-			zp := zones[i].pix
-			for y := z.y0; y < y1; y++ {
-				src := (y - z.y0) * zw * 4
-				dst := ((ty0+y-z.y0)*W + tx0) * 4
-				for xx := 0; xx < zw; xx++ {
-					p := src + xx*4
-					if zp[p+3] == 0 {
+					dyy := ty0 + y - z.y0
+					if dyy < 0 || dyy >= frameH {
 						continue
 					}
-					q := dst + xx*4
-					px[q] = zp[p]
-					px[q+1] = zp[p+1]
-					px[q+2] = zp[p+2]
-					px[q+3] = zp[p+3]
+					src := (y - z.y0) * zw * 4
+					dst := (dyy*W + tx0) * 4
+					for xx := 0; xx < zw; xx++ {
+						p := src + xx*4
+						if zp[p+3] == 0 {
+							continue
+						}
+						q := dst + xx*4
+						px[q] = zp[p]
+						px[q+1] = zp[p+1]
+						px[q+2] = zp[p+2]
+						px[q+3] = zp[p+3]
+					}
 				}
-			}
-			if zones[i].wrote {
-				cv.markDirty(float64(zones[i].minx+z.dx), float64(zones[i].miny+z.dy),
-					float64(zones[i].maxx+1+z.dx), float64(zones[i].maxy+1+z.dy))
+				if zones[i].wrote {
+					cv.markDirty(float64(zones[i].minx+z.dx), float64(zones[i].miny+z.dy),
+						float64(zones[i].maxx+1+z.dx), float64(zones[i].maxy+1+z.dy))
+				}
 			}
 		}
 		mapUiMu.RUnlock()
