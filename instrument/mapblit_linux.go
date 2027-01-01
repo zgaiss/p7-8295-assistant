@@ -18,6 +18,13 @@ package main
 
 var mapZeroBuf []byte
 
+// mapRowBuf 行合成缓冲：每行先在内存里把「底 + UI」拼完，再一次性 copy 进 fb1。
+// 原来分两遍直接写 fb1（先整行铺底、再逐像素盖 UI）：屏幕扫描线若正好扫在两遍
+// 之间，这一行会短暂显示「只有地图底、UI 还没盖」→ 肉眼是细微的横线样闪烁
+// （2027-01-01 实车反馈：只在地图重绘开启时出现、昼夜都有；2.25.17 换成
+// blitWithMap 两遍写之后引入，2.25.14~16 的通用 blit 是单遍写没这问题）。
+var mapRowBuf []byte
+
 func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 	b = b.clamp()
 	if b.empty() {
@@ -53,13 +60,17 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 	for i := range zeros {
 		zeros[i] = 0
 	}
+	if cap(mapRowBuf) < rowW {
+		mapRowBuf = make([]byte, rowW)
+	}
 	var bg *bgDev
 	if d.bg != nil && d.bg.mem != nil && d.bg.w >= d.w && d.bg.h >= d.h {
 		bg = d.bg
 	}
 	for y := y0; y < y1; y++ {
 		row := d.mem[y*d.lineLen:]
-		// ---- 1) 铺底 ----
+		tmp := mapRowBuf[:rowW]
+		// ---- 1) 铺底（写进行缓冲，不直接动 fb1）----
 		var mrow []byte
 		if mpix != nil && y >= my0 && y < my1 && mw > 0 {
 			off := (y - my0) * mw * 2
@@ -68,7 +79,7 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 			}
 		}
 		if mrow == nil {
-			copy(row[x0*2:x0*2+rowW], zeros)
+			copy(tmp, zeros)
 		} else {
 			// 左段 [x0, min(x1,mx0)) 透明
 			if x0 < mx0 {
@@ -77,7 +88,7 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 					n = x1 - x0
 				}
 				if n > 0 {
-					copy(row[x0*2:x0*2+n*2], zeros[:n*2])
+					copy(tmp[:n*2], zeros[:n*2])
 				}
 			}
 			// 中段 [cs, ce) 地图
@@ -112,8 +123,8 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 							v = 1
 						}
 					}
-					row[x*2] = byte(v)
-					row[x*2+1] = byte(v >> 8)
+					tmp[(x-x0)*2] = byte(v)
+					tmp[(x-x0)*2+1] = byte(v >> 8)
 				}
 				// 余下地图列直接拷贝
 				ps := cs
@@ -121,7 +132,7 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 					ps = fEnd
 				}
 				if ps < ce {
-					copy(row[ps*2:ce*2], mrow[(ps-mx0)*2:(ce-mx0)*2])
+					copy(tmp[(ps-x0)*2:(ce-x0)*2], mrow[(ps-mx0)*2:(ce-mx0)*2])
 				}
 			}
 			// 右段 [max(x0,mx1), x1) 透明
@@ -131,13 +142,13 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 					rs = x0
 				}
 				if rs < x1 {
-					copy(row[rs*2:x1*2], zeros[(rs-x0)*2:(x1-x0)*2])
+					copy(tmp[(rs-x0)*2:(x1-x0)*2], zeros[(rs-x0)*2:(x1-x0)*2])
 				}
 			}
 		}
-		// ---- 2) 画布 UI 像素覆盖（a>0）----
+		// ---- 2) 画布 UI 像素覆盖（a>0），同样写进行缓冲 ----
 		o := (y*dx + x0) * 4
-		p := x0 * 2
+		p := 0
 		for x := x0; x < x1; x++ {
 			a := img.Pix[o+3]
 			if a != 0 {
@@ -159,11 +170,13 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 					}
 				}
 				v := pack565(r, g, bl)
-				row[p] = byte(v)
-				row[p+1] = byte(v >> 8)
+				tmp[p] = byte(v)
+				tmp[p+1] = byte(v >> 8)
 			}
 			o += 4
 			p += 2
 		}
+		// 整行拼好后一次性写进 fb1：不存在「底已写、UI 未盖」的中间态
+		copy(row[x0*2:], tmp)
 	}
 }
