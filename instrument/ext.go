@@ -84,6 +84,13 @@ func (b *box) applyExt(cfg Config, ext ExtData, age time.Duration) {
 	} else {
 		b.s.outsideOK = false
 	}
+	// 车机近百公里平均能耗（动态续航可选数据源）。车机无数据时接口会回 0 / -1 /
+	// 82.3 之类的兜底值，1~60 kWh/100km 之外一律当无效，自动退回仪表本地平均能耗。
+	if ext.Avg100 != nil && *ext.Avg100 > 1 && *ext.Avg100 < 60 {
+		b.s.avg100, b.s.avg100OK = *ext.Avg100, true
+	} else {
+		b.s.avg100OK = false
+	}
 	if ext.Nav != nil && ext.Nav.DistM >= 0 && ext.Nav.TimeS >= 0 {
 		b.s.nav = navInfo{distM: ext.Nav.DistM, timeS: ext.Nav.TimeS, arrive: ext.Nav.Arrive}
 		b.s.navOK = true
@@ -134,6 +141,7 @@ func (b *box) expireExt(cfg Config) {
 	defer b.mu.Unlock()
 	b.s.voltOK, b.s.navOK, b.s.lyricOK = false, false, false
 	b.s.odoOK, b.s.socOK, b.s.rangeOK, b.s.outsideOK = false, false, false, false
+	b.s.avg100OK = false
 	if cfg.BSDSrc != "bus" { // 车机不再推 ext 时清掉盲区，避免圆弧一直亮着
 		b.s.bsdL, b.s.bsdR = false, false
 	}

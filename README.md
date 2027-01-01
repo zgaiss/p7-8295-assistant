@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.48）
+# P7 仪表助手 · 源码（v2.25.49）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.48 的完整源码，对应 APK：`P7仪表助手-2.25.48.apk`（versionCode 313）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.49 的完整源码，对应 APK：`P7仪表助手-2.25.49.apk`（versionCode 314）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -406,6 +406,20 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
       ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
       标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 动态续航能耗数据源两档切换（v2.25.49）：
+      - 「更多显示 → 动态续航」新增一行两档滑块：仪表平均能耗（默认，本地总线）
+        / 车机近百公里平均能耗（PowerCenter getConsumptionAverage_100，与车控
+        「车辆 → 能耗曲线」同源，实测 13.846 = 界面 13.8）。
+      - 车机 App 后台用 DexClassLoader 加载系统 PowerCenter APK 反射取数，
+        经长连接 `ext.avg100` 推给仪表；`features.dynCar100` 选中时 `calcDynRange`
+        用 avg100 当分母，车机数据缺失/超时（adb 或数据桥掉）自动退回仪表平均能耗。
+      - 「更多显示」页实时显示车机当前近百公里平均能耗。
+      - PowerCenterManager 只有这一档近 100km 接口（近 2.5/20km 无对外接口，仍不可得）。
+    - 车内温度标签区分来源（v2.25.49）：
+      - 车机 CarProperty 真实车内温度（ext.cabin）读不到、退回仪表 DBus 空调设定
+        温度（host-eac-temp-value）时，左下角标签由「车内」改显示「空调」；
+        状态流 `status.json` 增加 `cabinSrc`（car/ac）、`avg100`（车机近百公里平均能耗）。
+      - cjk.ttf 字表补「空调」两字（gen_cjk.py LABELS）。
     - 歌词来源显示（v2.25.48）：
       - App「音乐与歌词」页「歌词设置」顶部新增「当前歌词来源」实时显示：
         原车 XUI（IMediaCenter）/ 原车 MediaSession（lyricInfo）/ 网易云在线，

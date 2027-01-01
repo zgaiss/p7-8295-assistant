@@ -110,6 +110,10 @@ type FeatureCfg struct {
 	// DynBottom 动态续航显示在底部数据行（占用 4 个槽位之一），
 	// 打开后原厂 WLTP 上方的动态续航不再画。
 	DynBottom bool `json:"dynBottom"`
+	// DynCar100 动态续航的平均能耗改用「车机近百公里平均能耗」：车机 App 经
+	// ext.avg100 推 PowerCenter getConsumptionAverage_100 的值；车机数据没有/
+	// 长连接断开时自动退回仪表本地平均能耗（s.tripKwh）。
+	DynCar100 bool `json:"dynCar100"`
 	// MapRedraw 地图卡片整块重绘：原厂右侧卡片选中「地图」时，用 ECluster 的
 	// 660×660 小地图帧铺满屏幕右侧整块，并把原厂右侧 UI（顶条警示、右下状态条、
 	// 转向提示卡）从 fb0 抠亮像素直通叠回原位（见 ecmap.go / mapredraw.go）。
@@ -531,6 +535,9 @@ type ExtData struct {
 	Appt *ExtAppt `json:"appt"`
 	// SatN 参与定位的卫星数（海拔带顶部小图标旁显示）
 	SatN *int `json:"satN"`
+	// Avg100 车机近百公里平均能耗（kWh/100km，PowerCenter getConsumptionAverage_100）。
+	// 动态续航数据源切到「车机近百公里」时用它当分母；缺失则退回仪表本地平均能耗。
+	Avg100 *float64 `json:"avg100"`
 }
 
 func loadExt(path string, ttl time.Duration) (ExtData, time.Duration) {
@@ -618,6 +625,10 @@ type statusDoc struct {
 	ChgPageOn     bool      `json:"chgPageOn"`
 	AltOK         bool      `json:"altOk"` // 海拔是否有效
 	Cabin         float64   `json:"cabin"`
+	// CabinSrc 车内温度来源：car=车机真实车内温度 / ac=仪表总线空调设定温度
+	CabinSrc string `json:"cabinSrc"`
+	// Avg100 车机近百公里平均能耗（kWh/100km），-1=无
+	Avg100 float64 `json:"avg100"`
 	TripKm        float64   `json:"tripKm"`
 	TripMin       float64   `json:"tripMin"`
 	TripAvg       float64   `json:"tripAvg"`
@@ -703,6 +714,7 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 		Temp:          []float64{-999, -999, -999, -999},
 		Volt:          -1,
 		Cabin:         -999,
+		Avg100:        -1,
 		TripKm:        s.tripKm,
 		TripMin:       s.tripMin,
 		TripAvg:       s.tripAvg,
@@ -774,6 +786,14 @@ func buildStatus(s snapshot, cfg Config, screenOn bool, charging bool, chgRaw st
 	doc.PwrOK = s.pwrOK
 	if s.cabinOK {
 		doc.Cabin = s.cabin
+		if s.cabinCar {
+			doc.CabinSrc = "car"
+		} else {
+			doc.CabinSrc = "ac"
+		}
+	}
+	if s.avg100OK {
+		doc.Avg100 = s.avg100
 	}
 	if s.lyricOK {
 		doc.Lyric = s.lyric.cur

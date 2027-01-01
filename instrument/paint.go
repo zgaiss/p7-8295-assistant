@@ -346,7 +346,13 @@ func paintBottom(cv *canvas, cfg Config, s snapshot, P palette, night bool, appl
 		cv.drawBottom("V", x+3, y, 22, P.accent, 1, false)
 	} else if cfg.Features.Cabin && s.cabinOK {
 		x, y := applyT(voltX, voltBottom)
-		x = cv.drawBottom("车内", x, y, 26, P.label, 1, false)
+		// 车机真实车内温度读不到时退回仪表总线的空调设定温度，标签跟着改成「空调」，
+		// 避免把设定温度当成实际车内温度显示。
+		cabinLabel := "车内"
+		if !s.cabinCar {
+			cabinLabel = "空调"
+		}
+		x = cv.drawBottom(cabinLabel, x, y, 26, P.label, 1, false)
 		x = cv.drawBottom(fmt.Sprintf("%.0f", s.cabin), x+10, y, 34, P.value, 1, true)
 		cv.drawBottom("℃", x+3, y, 22, P.accent, 1, false)
 	}

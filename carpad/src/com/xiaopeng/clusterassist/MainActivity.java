@@ -57,6 +57,8 @@ public class MainActivity extends Activity {
     private TextView tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvCleanup, tvConnState, tvAdbAuth;
     private LyricPositionMap lyricMap;
     private TextView tvLyricPos, tvLyricPosState, tvLyricSize, tvTlDiag, tvLyricSource;
+    private TextView tvDynSrcState;
+    private TextView[] dynSrcButtons;
     private SeekBar sbLyricSize;
     /** 同步滑杆时抑制 onProgressChanged，避免 setMax 的 0 进度把当前值写成 80% */
     private boolean syncing;
@@ -146,6 +148,7 @@ public class MainActivity extends Activity {
                 refreshAdbAuth();
                 refreshDeck();
                 if (currentPage == 4) refreshLyricSource();
+                if (currentPage == 23) refreshDynSrcState();
                 main.postDelayed(this, 1500);
             }
         }, 1500);
@@ -777,6 +780,7 @@ public class MainActivity extends Activity {
         if(i==3)refreshLog();
         if(i==4||i==8)refreshLyricPosState();
         if(i==4)refreshLyricSource();
+        if(i==23)refreshDynSrcState();
         if(i==5||i==15||i==16)refreshChargePageState();
     }
     private void positionNav(boolean animated) {
@@ -1055,6 +1059,26 @@ public class MainActivity extends Activity {
                         + "字号与灰底都照原厂那行做，不会和导航卡重叠。",
                 prefs.dynRange,
                 new Setter() { @Override public void set(boolean v) { prefs.dynRange = v; } }));
+        // 平均能耗数据源：一行两档滑块。默认仪表平均能耗（本地总线）；可选车机近百公里
+        // （PowerCenter getConsumptionAverage_100，与车控→车辆→能耗曲线同一个数）。
+        p.addView(ui.hint("平均能耗来源（动态续航的分母）："));
+        LinearLayout dynSrcSeg=horizontal();
+        dynSrcSeg.setPadding(d(4),d(4),d(4),d(4));
+        dynSrcSeg.setBackground(ui.round(ui.style.cancel,14));
+        String[] dynSrcLabels={"仪表平均能耗","车机近百公里"};
+        dynSrcButtons=new TextView[dynSrcLabels.length];
+        for(int i=0;i<dynSrcLabels.length;i++){
+            final int mode=i;
+            TextView label=textAction(dynSrcLabels[i],new Runnable(){public void run(){setDynSrc(mode);}});
+            label.setGravity(Gravity.CENTER);label.setPadding(d(4),0,d(4),0);
+            dynSrcSeg.addView(label,new LinearLayout.LayoutParams(0,d(CarStyle.BUTTON),1));
+            dynSrcButtons[i]=label;
+        }
+        p.addView(dynSrcSeg);
+        tvDynSrcState=ui.hint("");
+        p.addView(tvDynSrcState);
+        p.addView(ui.hint("「车机近百公里」取车机能耗曲线同源的平均能耗；读不到车机数据（adb/数据桥断开、车机未提供）时自动退回仪表平均能耗。"));
+        updateDynSrcUi();
         p.addView(ui.hint("电池容量（推荐，最准）：480N+ / 480G / 480E 是 60.2 kWh；586 系列 70.8；"
                 + "706 与四驱 80.9。填 0 表示不指定，仪表会退到用下面的满电续航推算。\n"
                 + "车机不提供容量接口（两个 CAP 属性恒为 0、标准 INFO_EV_BATTERY_CAPACITY 未实现），"
@@ -2623,6 +2647,45 @@ public class MainActivity extends Activity {
             v.setTextColor(current==i?ui.tagGreen:ui.textTitle);
             v.setBackground(current==i?ui.round(ui.style.selected,12):null);
         }
+    }
+
+    /** 动态续航平均能耗来源两档滑块：仪表平均 / 车机近百公里 */
+    private void updateDynSrcUi(){
+        if(dynSrcButtons==null)return;
+        int cur=prefs.dynCar100?1:0;
+        for(int i=0;i<dynSrcButtons.length;i++){
+            TextView v=dynSrcButtons[i];
+            v.setSelected(cur==i);
+            v.setTextColor(cur==i?ui.tagGreen:ui.textTitle);
+            v.setBackground(cur==i?ui.round(ui.style.selected,12):null);
+        }
+        refreshDynSrcState();
+    }
+    private void setDynSrc(int mode){
+        boolean car=mode==1;
+        if(prefs.dynCar100==car)return;
+        prefs.dynCar100=car;
+        prefs.save(this);
+        updateDynSrcUi();
+        schedulePush(700,false);
+        toast(car?"平均能耗来源：车机近百公里":"平均能耗来源：仪表平均能耗");
+    }
+    private void refreshDynSrcState(){
+        if(tvDynSrcState==null)return;
+        String s;
+        int color=ui.textSub;
+        if(!prefs.dynRange){
+            s="当前未开启动态续航；开启后生效。";
+        } else if(!prefs.dynCar100){
+            s="当前用仪表平均能耗（本地总线），不依赖车机。";
+        } else if(DynEnergy.fresh()){
+            s=String.format(java.util.Locale.ROOT,"当前用车机近百公里平均能耗：%.1f kWh/100km",DynEnergy.value());
+            color=ui.tagGreen;
+        } else {
+            s="车机数据暂不可用（或未开启数据桥/车机未提供），已自动退回仪表平均能耗。";
+        }
+        if(!s.equals(tvDynSrcState.getText().toString()))tvDynSrcState.setText(s);
+        tvDynSrcState.setTextColor(color);
     }
     private void setCornerMode(int mode){
         prefs.volt=mode==1;

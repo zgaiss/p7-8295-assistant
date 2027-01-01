@@ -277,10 +277,10 @@ func collectSlow(c *busCtx, b *box, stop <-chan struct{}) {
 		// 车内温度：车机 CarProperty 推来的真实车内温度（HVAC_INNER_TEMPERATURE）优先；
 		// 没有时才用仪表总线的空调"设定"温度（host-eac-temp-value）兜底。
 		if b.ext.Cabin != nil && *b.ext.Cabin > -30 && *b.ext.Cabin < 80 {
-			b.s.cabin, b.s.cabinOK = *b.ext.Cabin, true
+			b.s.cabin, b.s.cabinOK, b.s.cabinCar = *b.ext.Cabin, true, true
 			b.cabinFail = 0
 		} else if cabinOK {
-			b.s.cabin, b.s.cabinOK = cabin, true
+			b.s.cabin, b.s.cabinOK, b.s.cabinCar = cabin, true, false
 			b.cabinFail = 0
 		} else {
 			b.cabinFail++

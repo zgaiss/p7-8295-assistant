@@ -261,6 +261,9 @@ public class PushService extends Service {
         tick = new Runnable() {
             @Override public void run() {
                 doPush();
+                // 动态续航选了「车机近百公里平均能耗」：确保后台取数线程在跑（车机一直有值，
+                // 长连接断开/取不到时由仪表按 ext 过期自动退回本地平均能耗）。
+                if (prefs != null && prefs.dynRange && prefs.dynCar100) DynEnergy.start(PushService.this);
                 // 海拔自愈：altAt 只在真正拿到定位时更新。超过 60 秒没有新定位，
                 // 说明监听丢了（先启动后授权 / provider 被系统回收 / 权限被改），
                 // 重新注册一次；同时限频 60 秒，别每次 tick 都 remove/request。
@@ -556,6 +559,7 @@ public class PushService extends Service {
         final boolean wantCabin = prefs.cabin;
         final boolean wantBsd = prefs.bsd;
         final boolean wantTl = prefs.tl;
+        final boolean wantDynCar100 = prefs.dynRange && prefs.dynCar100;
         final int night = isNight() ? 1 : 0;
 
         // 取电压/导航都必须放后台：普通 uid 读 CarProperty 会被小鹏的 CarPermissionManager 拒掉，
@@ -721,6 +725,12 @@ public class PushService extends Service {
                 }
                 if (fbsdL != null) {
                     js.append(",\"bsd\":[").append(fbsdL).append(',').append(fbsdR).append(']');
+                }
+                // 动态续航可选数据源：车机近百公里平均能耗（PowerCenter，kWh/100km）。
+                // fresh 过期（60s）就不带这个字段，仪表自动退回本地平均能耗。
+                if (wantDynCar100 && DynEnergy.fresh()) {
+                    js.append(",\"avg100\":").append(String.format(java.util.Locale.ROOT,
+                            "%.3f", DynEnergy.value()));
                 }
                 js.append(",\"night\":").append(night);
                 // 预约充电（车机 CarProperty 解析结果）：仪表用它判"定时充电"并显示开始时间

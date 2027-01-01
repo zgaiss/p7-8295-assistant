@@ -115,6 +115,12 @@ type snapshot struct {
 
 	cabin   float64
 	cabinOK bool
+	// cabinCar=true：cabin 来自车机 CarProperty 的真实车内温度；
+	// false：车机没给出、退回仪表总线的空调设定温度（界面标签要显示「空调」）。
+	cabinCar bool
+	// avg100 车机 ext 推来的近百公里平均能耗（kWh/100km，动态续航可选数据源）
+	avg100   float64
+	avg100OK bool
 
 	tripKm, tripMin, tripAvg, tripKwh float64
 	tripOK                            bool
