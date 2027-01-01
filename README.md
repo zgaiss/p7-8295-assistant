@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.39）
+# P7 仪表助手 · 源码（v2.25.40）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.39 的完整源码，对应 APK：`P7仪表助手-2.25.39.apk`（versionCode 304）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.40 的完整源码，对应 APK：`P7仪表助手-2.25.40.apk`（versionCode 305）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -406,6 +406,13 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
       ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
       标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 地图白天色调修正（v2.25.40）：
+      - 根因：VPU 解 JPEG 输出 full-range YUV（0..255），G2D 的 YUV→RGB 按 BT.601
+        limited-range（16..235）换算，等于把对比度拉满——白天浅色地图整体发白、
+        高光溢出，浅色路网/底色细节丢失（与原厂 fb0 对比明显）。
+      - helper G2D 前增加 `nv12_full_to_limited`：查表 Y'=16+Y*219/255、
+        C'=128+(C-128)*224/255 把 NV12 压回 limited 范围，G2D 转换后还原 JPEG
+        原始色调；代价约 650KB LUT 遍历（~数 ms，地图刷新节流 150ms 足够）。
     - 四角 R 角遮罩（v2.25.39）：
       - 新增 `corners.go` `paintCornerMask`（paintFrame 最后调用）：屏幕四角圆角半径
         40px（按实车照片估），圆角外涂近黑 (0,0,8)（pack565=0x0001，避开 fb1 色键 0），

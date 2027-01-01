@@ -283,7 +283,11 @@ func hwmapPoll() ([]byte, uint32, bool) {
 	if seq == 0 {
 		return nil, 0, false
 	}
-	slot := int(seq % hwSlotCount)
+	// helper 写槽用写前 0-based seq：第 N 帧（H_SEQ=N）写入槽 (N-1)%count，
+	// 读完再自增 H_SEQ。所以读最新帧对应槽 (seq-1)%count。
+	// （原来写的是 seq%count，永远读到上一帧的槽：地图静止只解一帧时就更明显——
+	// 最新帧在槽 0、读的是槽 1 的升级前旧帧，2.25.40 白天色调修复被旧帧盖住。）
+	slot := int((seq + hwSlotCount - 1) % hwSlotCount)
 	off := hwHeaderLen + slot*hwSlotPitch
 	if off+hwSlotBytes > len(hwMap.mem) {
 		return nil, 0, false
