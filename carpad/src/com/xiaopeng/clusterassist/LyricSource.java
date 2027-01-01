@@ -82,127 +82,141 @@ public final class LyricSource {
         playing = false;
     }
 
-    /** 读一次当前播放状态与歌词 */
-    public static void poll(Context ctx) {
-        // ① 主通道：XUI 通道活着且有歌名/歌词时优先用它
-        XuiMedia.start(ctx);
-        if (XuiMedia.ok() && XuiMedia.hasContent()) {
-            try {
-                applyXui();
-                return;
-            } catch (Throwable e) {
-                Log.w(TAG, "XUI 歌词处理失败: " + e);
+    /** MediaSession 原车备用通道的读取结果 */
+    private static final class MediaSessionHit {
+        String title = "";
+        String artist = "";
+        String lrc = null;
+        boolean playing = false;
+        long posMs = 0;
+        long dur = 0;
+    }
+
+    /** 从 MediaSession（原车音乐 App 塞的 lyricInfo）读标题/歌手/进度/LRC；拿不到返回 null */
+    private static MediaSessionHit readMediaSession(Context ctx) {
+        MediaSessionManager msm = (MediaSessionManager)
+                ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+        if (msm == null) {
+            Log.w(TAG, "MediaSessionManager 拿不到");
+            return null;
+        }
+        ComponentName listener = new ComponentName(ctx, NavWatcher.class);
+        List<MediaController> list = msm.getActiveSessions(listener);
+        if (list == null || list.isEmpty()) {
+            if (System.currentTimeMillis() - lastDiag > 10000) {
+                lastDiag = System.currentTimeMillis();
+                Log.i(TAG, "activeSessions 为空");
+            }
+            return null;
+        }
+        MediaController pick = null;
+        for (MediaController c : list) {
+            PlaybackState st = c.getPlaybackState();
+            if (st != null && st.getState() == PlaybackState.STATE_PLAYING) {
+                pick = c;
+                break;
             }
         }
-        // ② 备用：MediaSession
-        try {
-            MediaSessionManager msm = (MediaSessionManager)
-                    ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
-            if (msm == null) {
-                Log.w(TAG, "MediaSessionManager 拿不到");
-                return;
-            }
-            ComponentName listener = new ComponentName(ctx, NavWatcher.class);
-            List<MediaController> list = msm.getActiveSessions(listener);
-            if (list == null || list.isEmpty()) {
-                if (System.currentTimeMillis() - lastDiag > 10000) {
-                    lastDiag = System.currentTimeMillis();
-                    Log.i(TAG, "activeSessions 为空");
-                }
-                return;
-            }
-
-            MediaController pick = null;
+        if (pick == null) {
             for (MediaController c : list) {
-                PlaybackState st = c.getPlaybackState();
-                if (st != null && st.getState() == PlaybackState.STATE_PLAYING) {
+                if (c.getPlaybackState() != null) {
                     pick = c;
                     break;
                 }
             }
-            if (pick == null) {
-                for (MediaController c : list) {
-                    if (c.getPlaybackState() != null) {
-                        pick = c;
-                        break;
-                    }
-                }
-            }
-            if (pick == null) {
-                Log.i(TAG, "没有可用的 MediaController");
-                return;
-            }
-            if (System.currentTimeMillis() - lastDiag > 10000) {
-                lastDiag = System.currentTimeMillis();
-                Log.i(TAG, "sessions=" + list.size() + " pkg=" + pick.getPackageName()
-                        + " metaSize=" + (pick.getMetadata() == null ? -1 : pick.getMetadata().size()));
-            }
-
-            PlaybackState st = pick.getPlaybackState();
-            MediaMetadata md = pick.getMetadata();
-            if (md == null) return;
-
-            String t = md.getString(MediaMetadata.METADATA_KEY_TITLE);
-            String a = md.getString(MediaMetadata.METADATA_KEY_ARTIST);
-            title = t == null ? "" : t;
-            artist = a == null ? "" : a;
-
-            playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
-            long dur = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
-
-            // 播放位置：PlaybackState 里是"上次更新时的位置"，要按速度外推
-            long posMs = 0;
-            if (st != null) {
-                posMs = st.getPosition();
-                if (playing && st.getLastPositionUpdateTime() > 0) {
-                    long delta = SystemClock.elapsedRealtime() - st.getLastPositionUpdateTime();
-                    posMs += (long) (delta * st.getPlaybackSpeed());
-                }
-            }
-            if (posMs < 0) posMs = 0;
-            if (dur > 0) {
-                progress = Math.min(1.0, (double) posMs / dur);
-            }
-
-            String lrc = extractLrc(md);
-            if (lrc == null || lrc.isEmpty()) {
-                // 备用 B：MediaSession 没带 LRC → 联网找一份；拿到前先清歌词、保留标题/歌手。
-                String cached = LyricsRepo.cached(title, artist);
-                if (cached != null && !cached.isEmpty()) {
-                    lrc = cached;
-                } else {
-                    LyricsRepo.request(title, artist);
-                    cur = "";
-                    next = "";
-                    at = System.currentTimeMillis();
-                    return;
-                }
-            }
-            List<Line> lines = parse(lrc);
-            if (lines.isEmpty()) {
-                cur = "";
-                next = "";
-                at = System.currentTimeMillis();
-                return;
-            }
-            pickLine(lines, posMs);
-            at = System.currentTimeMillis();
-        } catch (Throwable e) {
-            Log.w(TAG, "取歌词失败: " + e);
         }
+        if (pick == null) {
+            Log.i(TAG, "没有可用的 MediaController");
+            return null;
+        }
+        if (System.currentTimeMillis() - lastDiag > 10000) {
+            lastDiag = System.currentTimeMillis();
+            Log.i(TAG, "sessions=" + list.size() + " pkg=" + pick.getPackageName()
+                    + " metaSize=" + (pick.getMetadata() == null ? -1 : pick.getMetadata().size()));
+        }
+
+        PlaybackState st = pick.getPlaybackState();
+        MediaMetadata md = pick.getMetadata();
+        if (md == null) return null;
+
+        MediaSessionHit h = new MediaSessionHit();
+        String t = md.getString(MediaMetadata.METADATA_KEY_TITLE);
+        String a = md.getString(MediaMetadata.METADATA_KEY_ARTIST);
+        h.title = t == null ? "" : t;
+        h.artist = a == null ? "" : a;
+        h.playing = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+        h.dur = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
+        // 播放位置：PlaybackState 里是"上次更新时的位置"，要按速度外推
+        long posMs = 0;
+        if (st != null) {
+            posMs = st.getPosition();
+            if (h.playing && st.getLastPositionUpdateTime() > 0) {
+                long delta = SystemClock.elapsedRealtime() - st.getLastPositionUpdateTime();
+                posMs += (long) (delta * st.getPlaybackSpeed());
+            }
+        }
+        if (posMs < 0) posMs = 0;
+        h.posMs = posMs;
+        h.lrc = extractLrc(md);
+        return h;
     }
 
-    /** 主通道结果写入对外字段：标题/歌手/进度/播放态 + 解析 LRC 选当前行 */
-    private static void applyXui() {
-        title = XuiMedia.title();
-        artist = XuiMedia.artist();
-        playing = XuiMedia.playing();
-        long posMs = XuiMedia.positionMs();
-        long dur = XuiMedia.durationMs();
-        if (dur > 0) progress = Math.min(1.0, (double) posMs / dur);
-        String lrc = XuiMedia.lrc();
-        if (lrc.isEmpty()) {
-            // 备用 B：主通道没给 LRC（逐字词/空歌词）→ 按歌名+歌手联网找一份
+    // 备注：此前 applyXui 里「XUI 有歌名但没 LRC」会直接去网易云搜，跳过了原车 MediaSession
+    // 里的歌词；现在改为两路原车来源都试过、都没有歌词才走网易云（见 poll）。
+
+    /** 读一次当前播放状态与歌词 */
+    public static void poll(Context ctx) {
+        // ① 原车主通道：XUI（XuiService IMediaCenter，歌名/歌手/进度/LRC）
+        XuiMedia.start(ctx);
+        boolean haveCar = false;
+        String lrc = null;
+        long posMs = 0;
+        long dur = 0;
+        if (XuiMedia.ok() && XuiMedia.hasContent()) {
+            try {
+                title = XuiMedia.title();
+                artist = XuiMedia.artist();
+                playing = XuiMedia.playing();
+                posMs = XuiMedia.positionMs();
+                dur = XuiMedia.durationMs();
+                lrc = XuiMedia.lrc();
+                haveCar = true;
+            } catch (Throwable e) {
+                Log.w(TAG, "XUI 歌词处理失败: " + e);
+            }
+        }
+        // ② 原车备用通道 MediaSession：只要 XUI 没给 LRC 就去试
+        //    （原车音乐 App 把歌词塞在 MediaSession 的 lyricInfo 里）。
+        if (lrc == null || lrc.isEmpty()) {
+            try {
+                MediaSessionHit hit = readMediaSession(ctx);
+                if (hit != null) {
+                    if (!haveCar) {
+                        title = hit.title;
+                        artist = hit.artist;
+                        playing = hit.playing;
+                        posMs = hit.posMs;
+                        dur = hit.dur;
+                        haveCar = true;
+                    } else if (posMs <= 0 && hit.posMs > 0) {
+                        posMs = hit.posMs;
+                    }
+                    if (hit.lrc != null && !hit.lrc.isEmpty()) {
+                        lrc = hit.lrc;
+                    }
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "MediaSession 取歌词失败: " + e);
+            }
+        }
+        if (!haveCar) {
+            return; // 两路原车通道都没内容：保持现状（与原逻辑一致）
+        }
+        if (dur > 0) {
+            progress = Math.min(1.0, (double) posMs / dur);
+        }
+        // ③ 原车两路都没歌词 → 最后才按歌名+歌手联网去网易云搜（LyricsRepo）
+        if (lrc == null || lrc.isEmpty()) {
             String cached = LyricsRepo.cached(title, artist);
             if (cached != null && !cached.isEmpty()) {
                 lrc = cached;

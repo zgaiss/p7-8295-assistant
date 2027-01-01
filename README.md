@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.46）
+# P7 仪表助手 · 源码（v2.25.47）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.46 的完整源码，对应 APK：`P7仪表助手-2.25.46.apk`（versionCode 311）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.47 的完整源码，对应 APK：`P7仪表助手-2.25.47.apk`（versionCode 312）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -406,6 +406,11 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
       ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
       标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 歌词取数优先级修正（v2.25.47）：
+      - 原逻辑：XUI 有歌名/无 LRC 时 applyXui 直接去网易云搜，跳过原车 MediaSession
+        的 lyricInfo → 原车其实有歌词却用了联网结果。
+      - 现在：① XUI 的 LRC →（空时）② MediaSession lyricInfo；两路原车都没有歌词
+        才 ③ 网易云搜索（LyricsRepo）。XUI 无内容时保持用 MediaSession 元数据。
     - 圆角模式卡片「描边改渐隐」（v2.25.46）：
       - 去掉卡片 1px 描边，改为卡片边缘向内 12px 的 Bayer 抖动透明渐隐
         （mapCardFade，贴边全透 → 向内全保留）；内缩 8px/四角 R=40 不变，
