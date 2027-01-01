@@ -2,6 +2,8 @@
 
 package main
 
+import "unsafe"
+
 // 地图重绘开启时的上屏快路径（语义与 fb.blit 一致）。
 //
 // 地图帧由后台「帧工厂」产出（mapFrame.pix 是 685×720 的 565 地图底），这里做：
@@ -11,10 +13,8 @@ package main
 //   4) 每行拼好后一次性 copy 进 fb1——不会出现「底已写、UI 未盖」的中间态
 //      （2027-01-01 实车踩过：分两遍直接写 fb1 会造成细微横线样闪）。
 //
-// 左缘羽化：输出 = 地图色×k + fb0 同坐标色×(1-k)，k 是 smoothstep 0→255。
-// 2.25.32 起改为「单纯透明羽化」：不再把地图色与 fb0 像素混色（沉浸式融色），
-// 而是在羽化带内按 k 比例用 4×4 Bayer 抖动写透明色键 0——透明像素直接透出
-// 底下原厂 fb0 当前画面（无需读 fb0 算混色，画面也更干净）。
+// 左缘渐隐（2.25.43）：32px 平滑 alpha 混色（地图色×k + 当前 fb0×(1-k)，
+// smoothstep，非 Bayer 抖动点）；圆角遮罩开启时叠左上/左下 R=40 圆角。
 
 var mapZeroBuf []byte
 
@@ -250,12 +250,14 @@ func (d *fbDev) blitMapReady(cv *canvas, nd rect) {
 	}
 }
 
-// featherRow 单纯透明羽化：在羽化带内按 k（smoothstep，左 0 → 右 255）用
-// 4×4 Bayer 有序抖动决定每个像素写透明色键 0 还是地图色：
+// featherRow 左缘平滑渐隐（方案 A：真 alpha 混色）+ 圆角（圆角对齐开关时）。
 //
-//	k 越小透明像素越多（完全透出底下 fb0 原厂画面），k=255 全为地图像素。
-//
-// 不需要读 fb0 混色；地图像素若算出来是 0 要改成 1，避免被色键当透明。
+// 两种模式都有「窄平滑渐隐」：地图左缘 mapFeatherW=32px，按 smoothstep k（0→255）
+// 逐像素把地图色与当前 fb0 混色（直读 fb0 的 32bit 像素）——不是 Bayer 抖动点，
+// 而是连续透明过渡。k=0 写色键 0 透出 fb0，k=255 保持地图原色。
+//   - 四角圆角遮罩开启：额外把左上/左下裁 R=40 圆角；圆弧边缘用 4×4 子采样覆盖率
+//     乘进 k 做平滑抗锯齿，圆角外写色键 0。
+//   - 关闭：无圆角，只渐隐。
 func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 	bx0 := x0
 	if bx0 < mapDstX0 {
@@ -268,23 +270,33 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 	if bx0 >= bx1 {
 		return
 	}
-	// 圆角模式（「四角圆角遮罩」开启）：不做左缘渐隐——地图左缘直接硬切，
-	// 只把左上/左下角裁成同曲率（cornerMaskR）圆角，圆角外写透明色键透出 fb0。
-	// 关闭圆角遮罩：恢复原来的左缘 112px Bayer 抖动渐隐（见下）。
-	if mapCornerMask.Load() {
-		if y >= cornerMaskR && y < frameH-cornerMaskR {
-			return
+	cmOn := mapCornerMask.Load()
+	cornerRow := false
+	cy := 0.0
+	if cmOn {
+		if y < cornerMaskR {
+			cornerRow, cy = true, float64(cornerMaskR)
+		} else if y >= frameH-cornerMaskR {
+			cornerRow, cy = true, float64(frameH-cornerMaskR)
 		}
-		cy := float64(cornerMaskR)
-		if y >= frameH-cornerMaskR {
-			cy = float64(frameH - cornerMaskR)
-		}
-		cx := float64(mapDstX0 + cornerMaskR)
-		cr2 := float64(cornerMaskR * cornerMaskR)
-		cornerX1 := mapDstX0 + cornerMaskR
-		for x := bx0; x < bx1 && x < cornerX1; x++ {
-			p := (x - x0) * 2
-			// 4×4 子采样统计圆角外覆盖率 cov（0..16）；边界按 Bayer 抖动透明
+	}
+	cx := float64(mapDstX0 + cornerMaskR)
+	cr2 := float64(cornerMaskR * cornerMaskR)
+	cornerX1 := mapDstX0 + cornerMaskR
+
+	var mem []byte
+	lineLen := 0
+	var rOff, gOff, bOff uint32
+	if bg := d.bg; bg != nil && bg.mem != nil {
+		mem = bg.mem
+		lineLen = bg.lineLen
+		rOff, gOff, bOff = bg.rOff, bg.gOff, bg.bOff
+	}
+	rowOff := y * lineLen
+	for x := bx0; x < bx1; x++ {
+		k := int(mapFeatherK[x-mapDstX0])
+		if cornerRow && x < cornerX1 {
+			// 4×4 子采样圆角覆盖率 cov（16=圆内，0=圆外）
 			cov := 0
 			for sy := 0; sy < 4; sy++ {
 				py := float64(y) + (float64(sy)+0.5)*0.25
@@ -292,34 +304,51 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 				for sx := 0; sx < 4; sx++ {
 					px := float64(x) + (float64(sx)+0.5)*0.25
 					dx := px - cx
-					if dx*dx+dy*dy > cr2 {
+					if dx*dx+dy*dy <= cr2 {
 						cov++
 					}
 				}
 			}
-			if cov == 16 || (cov > 0 && int(mapBayer4[(y&3)<<2|(x&3)]) < cov) {
+			if cov == 0 {
+				p := (x - x0) * 2
 				tmp[p] = 0
 				tmp[p+1] = 0
+				continue
 			}
-		}
-		return
-	}
-	for x := bx0; x < bx1; x++ {
-		k := int(mapFeatherK[x-mapDstX0])
-		if k >= 255 {
-			continue
+			k = k * cov / 16
 		}
 		p := (x - x0) * 2
-		if int(mapBayer4[(y&3)<<2|(x&3)])*16+8 < k {
-			v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
+		if k <= 0 {
+			tmp[p] = 0
+			tmp[p+1] = 0
+			continue
+		}
+		v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
+		if k >= 255 || mem == nil || rowOff+x*4+3 >= len(mem) {
+			// 完全地图 / 拿不到 fb0：保持地图色（0 改 1 防色键）
 			if v == 0 {
 				tmp[p] = 1
 				tmp[p+1] = 0
 			}
-		} else {
-			tmp[p] = 0
-			tmp[p+1] = 0
+			continue
 		}
+		u := *(*uint32)(unsafe.Pointer(&mem[rowOff+x*4]))
+		br := int(uint8(u >> rOff))
+		bgc := int(uint8(u >> gOff))
+		bb := int(uint8(u >> bOff))
+		mr := int(exp5[(v>>11)&0x1F])
+		mg := int(exp6[(v>>5)&0x3F])
+		mb := int(exp5[v&0x1F])
+		inv := 255 - k
+		r := uint8((mr*k + br*inv + 127) / 255)
+		g := uint8((mg*k + bgc*inv + 127) / 255)
+		b := uint8((mb*k + bb*inv + 127) / 255)
+		nv := pack565(r, g, b)
+		if nv == 0 {
+			nv = 1
+		}
+		tmp[p] = byte(nv)
+		tmp[p+1] = byte(nv >> 8)
 	}
 }
 

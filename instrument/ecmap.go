@@ -47,11 +47,11 @@ const (
 	mapDstH  = mapDstY1 - mapDstY0
 )
 
-// mapFeatherW 地图左缘羽化宽度（px）。原厂地图卡左缘自带约 70~90px 暗角，
-// 新地图铺满后左缘在 x=1235 是硬切；这里放宽到 112px 做「透明羽化」
-// （实现在 mapblit_linux.go 的 blitWithMap：地图色×k + fb0 同坐标色×(1-k)，
-// smoothstep 0→1，左缘自然透出底下的原厂画面，不再用纯色渐隐）。
-const mapFeatherW = 112
+// mapFeatherW 地图左缘平滑渐隐宽度（px）。2.25.43 起收窄到 32px 并改为真 alpha
+// 混色（mapblit 的 featherRow：地图色×k + 当前 fb0×(1-k)，smoothstep 0→255）：
+// 之前 112px 的 Bayer 抖动点阵在浅色底上像颗粒，改成窄平滑渐变更干净。
+// 圆角模式（四角圆角遮罩开）时同一渐隐带再叠左上/左下 R=40 圆角。
+const mapFeatherW = 32
 
 // mapFrame 一帧已缩放、已打包成 RGB565（与 fb1 同格式）的成品像素。
 // 2.25.27 起左缘羽化也在后台工厂里预先混好（见 featherMapPix），主循环上屏
