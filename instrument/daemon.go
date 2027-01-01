@@ -613,6 +613,8 @@ func daemonMain() {
 	mapBaseOn := false
 	var mapBaseSeq uint64
 	var ms mapShow // 地图重绘分区行级上屏状态（见 mapshow_linux.go）
+	var oemW mapOEMWatch   // 原厂 fb0 地图内容区采样（原厂画面变了而源停更 → 退出重绘）
+	var mapStaleSeq uint64 // 原厂已离开该画面时拒绝的旧帧 seq（等真正新帧再进）
 	screenOn := screenOnInit
 	tAnim := -1.0
 	lastT := time.Now()
@@ -1137,9 +1139,17 @@ func daemonMain() {
 			mapBaseOn = false
 			ms.reset()
 		}
-		mapOn := wanted && !cardBusy() && ecMapLatest() != nil
+		// 原厂 fb0 地图内容区是否变了（比如退出导航后原厂画面已变）；
+		// 源 ECluster 停更时用于退出重绘、把画面让回原厂当前内容。
+		oemChg := false
+		if wanted && mapBaseOn && fb != nil {
+			oemChg = oemW.changed(fb.bg)
+		}
+		latest := ecMapLatest()
+		mapOn := wanted && !cardBusy() && latest != nil && latest.seq != mapStaleSeq
 		mapNewFrame := false
 		mapCleared := false
+		mapRefresh := false
 		if mapOn {
 			// 从成品帧队列取一帧：刚打开地图立即取，之后按 mapQueueDelay 节流
 			if fr := ecMapPop(!mapBaseOn); fr != nil && (!mapBaseOn || fr.seq != mapBaseSeq) {
@@ -1148,19 +1158,30 @@ func daemonMain() {
 				}
 				mapBaseOn = true
 				mapBaseSeq = fr.seq
+				mapStaleSeq = 0
 				fb.setMapBase(mapDstRect(), fr.pix)
 				mapNewFrame = true
+			} else if mapBaseOn && oemChg && time.Now().UnixMilli()-ecMapLastAt.Load() > 1200 {
+				// 原厂画面已变、ECluster 源 1.2s 没有新帧跟上：原厂已离开这张地图画面
+				// （例如退出导航后原厂换了画面，ECluster 还在重复写旧帧）。记下当前
+				// seq 并退出重绘、透出原厂当前画面；等真正的新帧到了再进。
+				mapStaleSeq = latest.seq
+				mapOn = false
+			} else if mapBaseOn && oemChg {
+				// 原厂变了但源仍在更新：只重刷地图区（羽化与直通 UI 都按最新 fb0 算）
+				mapRefresh = true
 			}
-		} else if mapBaseOn {
+		}
+		if !mapOn && mapBaseOn {
 			mapBaseOn = false
 			fb.setMapBase(rect{}, nil)
 			mapCleared = true
 		}
 
-		needBlit := !first && (!prev.empty() || !nd.empty() || mapNewFrame || mapCleared)
+		needBlit := !first && (!prev.empty() || !nd.empty() || mapNewFrame || mapCleared || mapRefresh)
 		if drawn || needBlit {
 			boxBlit := prev.union(nd).clamp()
-			if mapNewFrame || mapCleared {
+			if mapNewFrame || mapCleared || mapRefresh {
 				boxBlit = boxBlit.union(mapDstRect()).clamp()
 			}
 			if chargeFull {
@@ -1176,8 +1197,8 @@ func daemonMain() {
 					// 关闭地图/回退原厂：地图区整块重刷成透明 + 当前 UI（forceMap），左半屏按差异补
 					ms.blitDiff(fb, cv, boxBlit, true)
 				case mapBaseOn:
-					if mapNewFrame {
-						// 成品帧纯贴图：地图区整块按行写入（含当前 UI）
+					if mapNewFrame || mapRefresh {
+						// 整块按行写入（含实时羽化与当前 UI）
 						ms.blitFresh(fb, cv, nd)
 					}
 					// 左半屏 / 地图区 UI 变更按分区行级差异补

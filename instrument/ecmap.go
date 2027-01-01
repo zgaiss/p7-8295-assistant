@@ -149,6 +149,10 @@ func ecMapDropQueue() {
 // 660×660 JPEG，白吃一个核。
 var ecMapActive atomic.Bool
 
+// ecMapLastAt 最近一次产出新地图帧（seq 递增）的 UnixMilli。
+// 用于判断 ECluster 源是否还在更新：原厂 fb0 画面变了而源停更时退出重绘、让回原厂。
+var ecMapLastAt atomic.Int64
+
 // ecMapLoop 后台持续读环缓冲；有新帧就解码+缩放+发布。
 // ecMapLoop 地图帧后台生产：优先走硬件链路（p7maphw：VPU 硬解 JPEG + G2D 出 565 帧），
 // 不可用/失败时回落原来的软件解码（ECluster JPEG → Go 解码缩放 + 羽化）。
@@ -194,7 +198,6 @@ func ecMapLoopSW() {
 	var decSumMs int64
 	decStatAt := time.Now()
 	head := make([]byte, 24)
-	var bg mapBgReader
 	for {
 		time.Sleep(60 * time.Millisecond)
 		if !ecMapActive.Load() {
@@ -249,13 +252,6 @@ func ecMapLoopSW() {
 		if pix == nil {
 			continue
 		}
-		// 左缘羽化在这里（后台工厂）预先算进成品帧；主循环上屏不再逐像素混色。
-		if bg == nil {
-			bg = openMapBg()
-		}
-		if bg != nil {
-			featherMapPix(pix, bg)
-		}
 		decMs := time.Since(t0).Milliseconds()
 		lastDec = time.Now()
 		decN++
@@ -272,6 +268,7 @@ func ecMapLoopSW() {
 		fr := &mapFrame{seq: seq, pix: pix}
 		ecMapCur.Store(fr)
 		ecMapPush(fr)
+		ecMapLastAt.Store(time.Now().UnixMilli())
 	}
 }
 

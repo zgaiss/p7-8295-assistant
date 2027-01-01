@@ -2,18 +2,20 @@
 
 package main
 
+import "unsafe"
+
 // 地图重绘开启时的上屏快路径（语义与 fb.blit 一致）。
 //
-// 2.25.27 起地图帧由后台「成品帧工厂」预合成：地图底 + 左缘羽化都已在
-// ecMapLoop 里做完（mapFrame.pix 是可直接上屏的成品 565，见 featherMapPix），
-// 这里不再逐像素算羽化，只做：
-//   1) 按行把地图成品帧拷进行缓冲（纯 memcpy 级）；
-//   2) 只对画布 a>0 的 UI 像素做覆盖写入（半透明像素与行内地图底混色）；
-//   3) 每行拼好后一次性 copy 进 fb1——不会出现「底已写、UI 未盖」的中间态
+// 地图帧由后台「帧工厂」产出（mapFrame.pix 是 685×720 的 565 地图底），这里做：
+//   1) 按行把地图帧拷进行缓冲（纯 memcpy 级）；
+//   2) 对左缘羽化带实时按当前 fb0 混色（featherRow，见下）；
+//   3) 只对画布 a>0 的 UI 像素做覆盖写入（半透明像素与行内地图底混色）；
+//   4) 每行拼好后一次性 copy 进 fb1——不会出现「底已写、UI 未盖」的中间态
 //      （2027-01-01 实车踩过：分两遍直接写 fb1 会造成细微横线样闪）。
 //
-// 左缘羽化（v2.25.17 引入）：输出 = 地图色×k + fb0 同坐标色×(1-k)，
-// k 是 smoothstep 0→255，等同于「左缘渐变透明、透出底下原厂画面」。
+// 左缘羽化：输出 = 地图色×k + fb0 同坐标色×(1-k)，k 是 smoothstep 0→255。
+// 2.25.30 起不把羽化烘进成品帧，而是每次上屏按当前 fb0 实时混色——原厂背景变了
+// （导航退出/昼夜切换等）只要地图区重刷就立即正确，不会停在旧羽化色上。
 
 var mapZeroBuf []byte
 
@@ -104,6 +106,8 @@ func (d *fbDev) blitWithMap(cv *canvas, b rect) {
 					copy(tmp[(rs-x0)*2:(x1-x0)*2], zeros[(rs-x0)*2:(x1-x0)*2])
 				}
 			}
+			// 左缘羽化带：按当前 fb0 实时混色（不烘进帧）
+			d.featherRow(tmp, y, x0, x1)
 		}
 		// ---- 2) 画布 UI 像素覆盖（a>0），同样写进行缓冲 ----
 		o := (y*dx + x0) * 4
@@ -214,6 +218,8 @@ func (d *fbDev) blitMapReady(cv *canvas, nd rect) {
 		}
 		so := (y-my0)*rw*2 + (cs-mx0)*2
 		copy(tmp[(cs-x0)*2:], d.mapPix[so:so+(x1-cs)*2])
+		// 1b) 左缘羽化带按当前 fb0 实时混色
+		d.featherRow(tmp, y, x0, x1)
 		// 2) 叠当前帧 UI（只在 nd 范围内扫）
 		if ux0 < ux1 && y >= uy0 && y < uy1 {
 			base := y * dx
@@ -242,5 +248,57 @@ func (d *fbDev) blitMapReady(cv *canvas, nd rect) {
 		}
 		do := y*d.lineLen + x0*2
 		copy(d.mem[do:do+rowW], tmp)
+	}
+}
+
+// featherRow 实时计算本行左缘羽化：输出 = 地图色×k + 当前 fb0 像素×(1-k)。
+// tmp 已按 [x0,x1) 放好地图底（565，含右段透明/左段透明），只改
+// [mapDstX0, mapDstX0+mapFeatherW) 列。直接读 fb0 的 32 位像素（uncached 显存，
+// 逐字节读 4 次会慢 4 倍）。
+func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
+	if d.bg == nil {
+		return
+	}
+	bx0 := x0
+	if bx0 < mapDstX0 {
+		bx0 = mapDstX0
+	}
+	bx1 := x1
+	if bx1 > mapDstX0+mapFeatherW {
+		bx1 = mapDstX0 + mapFeatherW
+	}
+	if bx0 >= bx1 {
+		return
+	}
+	if b := d.bg; b != nil && b.mem != nil && b.lineLen > 0 {
+		rowOff := y * b.lineLen
+		if rowOff+bx1*4 <= len(b.mem) {
+			mem := b.mem
+			for x := bx0; x < bx1; x++ {
+				k := int(mapFeatherK[x-mapDstX0])
+				if k >= 255 {
+					continue
+				}
+				p := (x - x0) * 2
+				v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
+				v32 := *(*uint32)(unsafe.Pointer(&mem[rowOff+x*4]))
+				br := uint8(v32 >> b.rOff)
+				bgv := uint8(v32 >> b.gOff)
+				bbv := uint8(v32 >> b.bOff)
+				mr := int(exp5[(v>>11)&0x1F])
+				mg := int(exp6[(v>>5)&0x3F])
+				mb := int(exp5[v&0x1F])
+				r := uint8((mr*k + int(br)*(255-k) + 127) / 255)
+				g := uint8((mg*k + int(bgv)*(255-k) + 127) / 255)
+				bl := uint8((mb*k + int(bbv)*(255-k) + 127) / 255)
+				nv := pack565(r, g, bl)
+				if nv == 0 {
+					nv = 1
+				}
+				tmp[p] = byte(nv)
+				tmp[p+1] = byte(nv >> 8)
+			}
+			return
+		}
 	}
 }

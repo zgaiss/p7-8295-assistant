@@ -2,8 +2,8 @@
 
 package main
 
-// 硬件地图帧消费循环：从 p7maphw 共享槽读 688-stride 565 成品帧 → 拷成紧凑 685 宽 →
-// 做左缘羽化（读 fb0 背景）→ 发布到成品帧队列，后续上屏链路与软件解码完全一致。
+// 硬件地图帧消费循环：从 p7maphw 共享槽读 688-stride 565 帧 → 拷成紧凑 685 宽 →
+// 发布到成品帧队列（左缘羽化改为上屏时实时与 fb0 混色，不再烘进帧里）。
 // 返回 false 表示硬解链路不可用/失败，调用方回落软件解码。
 
 import (
@@ -25,7 +25,6 @@ func ecMapLoopHW() bool {
 	lg := dbgLog()
 	lg.Printf("ecmap: 硬解链路就绪（VPU JPEG 硬解 + G2D 缩放/转 565）")
 
-	var bg mapBgReader
 	var lastSeq uint32
 	var seq uint64
 	var lastProdBeat uint32
@@ -58,16 +57,11 @@ func ecMapLoopHW() bool {
 			for y := 0; y < mapDstH; y++ {
 				copy(pix[y*rowDst:(y+1)*rowDst], raw[y*rowSrc:y*rowSrc+rowDst])
 			}
-			if bg == nil {
-				bg = openMapBg()
-			}
-			if bg != nil {
-				featherMapPix(pix, bg)
-			}
 			seq++
 			fr := &mapFrame{seq: seq, pix: pix}
 			ecMapCur.Store(fr)
 			ecMapPush(fr)
+			ecMapLastAt.Store(time.Now().UnixMilli())
 		}
 		if hwmapStatus() == 2 {
 			lg.Printf("ecmap: 硬解链路失败(code=%d)，回落软件解码", hwmapErrCode())
