@@ -109,8 +109,52 @@ func paintMapUi(cv *canvas, night bool) {
 	}
 }
 
+// mapSplitX 行级上屏时左半屏 UI 与右侧地图区的分界列（偶数、在 mapDstX0 前 1 列）。
+// 左域 [0, mapSplitX) 走普通 blit、地图域 [mapSplitX, 1920) 走 blitWithMap /
+// blitMapReady；两域列不重叠，左侧 UI 动一下不会把整行 1920 像素重扫一遍。
+// mapDstX0=1235 是奇数，mapSplitX 取 1234：x=1234 本身不属于地图（透明/叠 UI）。
+const mapSplitX = 1234
+
+// mapBgReader 提供 fb0 背景像素（linux 下 *bgDev 满足）；成品帧工厂用它做左缘羽化。
+type mapBgReader interface {
+	rgbAt(x, y int) (uint8, uint8, uint8)
+}
+
+// featherMapPix 把地图帧左缘 mapFeatherW 列按 mapFeatherK 与 fb0 背景混色（原地）。
+// 输出 = 地图色×k + fb0 同坐标色×(1-k)，等同于「左缘渐变透明、透出底下原厂画面」。
+// 以前在 blitWithMap 每次上屏时逐像素算，2.25.27 移到成品帧工厂里预先算好。
+func featherMapPix(pix []byte, bg mapBgReader) {
+	if bg == nil || len(pix) < mapDstW*mapDstH*2 {
+		return
+	}
+	for y := 0; y < mapDstH; y++ {
+		base := y * mapDstW * 2
+		for i := 0; i < mapFeatherW; i++ {
+			k := int(mapFeatherK[i])
+			if k >= 255 {
+				continue
+			}
+			o := base + i*2
+			v := uint16(pix[o]) | uint16(pix[o+1])<<8
+			fr, fg, fb := bg.rgbAt(mapDstX0+i, y)
+			mr := int(exp5[(v>>11)&0x1F])
+			mg := int(exp6[(v>>5)&0x3F])
+			mb := int(exp5[v&0x1F])
+			r := uint8((mr*k + int(fr)*(255-k) + 127) / 255)
+			g := uint8((mg*k + int(fg)*(255-k) + 127) / 255)
+			bl := uint8((mb*k + int(fb)*(255-k) + 127) / 255)
+			nv := pack565(r, g, bl)
+			if nv == 0 {
+				nv = 1
+			}
+			pix[o] = byte(nv)
+			pix[o+1] = byte(nv >> 8)
+		}
+	}
+}
+
 // mapFeatherK 左缘羽化的 k 值（0..255）：0=完全底（fb0 透明观感），255=纯地图。
-// smoothstep 曲线，x=0 起 0 → mapFeatherW 处 255。blitWithMap 里按 x 取用。
+// smoothstep 曲线，x=0 起 0 → mapFeatherW 处 255。featherMapPix 里按 x 取用。
 var mapFeatherK [mapFeatherW]uint8
 
 func init() {

@@ -20,6 +20,7 @@ import (
 	"image"
 	"image/jpeg"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -52,16 +53,101 @@ const (
 // smoothstep 0→1，左缘自然透出底下的原厂画面，不再用纯色渐隐）。
 const mapFeatherW = 112
 
-// mapFrame 一帧已缩放、已打包成 RGB565（与 fb1 同格式）的像素。
+// mapFrame 一帧已缩放、已打包成 RGB565（与 fb1 同格式）的成品像素。
+// 2.25.27 起左缘羽化也在后台工厂里预先混好（见 featherMapPix），主循环上屏
+// 直接贴图即可，不再逐像素算羽化。
 type mapFrame struct {
 	seq uint64 // 递增帧号（只在成功解出新帧时变）
-	pix []byte // mapDstW * mapDstH * 2 字节，行优先小端
+	pix []byte // mapDstW * mapDstH * 2 字节，行优先小端，已含左缘羽化
 }
 
 var ecMapCur atomic.Pointer[mapFrame]
 
 // ecMapLatest 返回最新一帧（无则 nil）。
 func ecMapLatest() *mapFrame { return ecMapCur.Load() }
+
+// ---- 成品帧队列（地图帧工厂 → 主循环上屏）----
+//
+// 工厂线程每解好一帧就压进队列；主循环按上屏节拍取一帧。队列只保留最近
+// mapQueueCap 帧，满了丢最旧的（不积压延迟）。上屏前先攒 mapQueueDelay 帧
+// 再开始吐，起到抖动缓冲作用：
+//
+//	mapQueueDelay=0：来一帧上一帧（延迟最小）
+//	mapQueueDelay=1：滞后 1 帧（约 280ms）
+//	mapQueueDelay=2：滞后 2 帧（约 560ms，需 mapQueueCap>=3）
+//
+// 羽化后的成品帧一帧 685×720×2 ≈ 0.94MB，cap=3 最多多占约 2.8MB。
+const (
+	mapQueueCap    = 3
+	mapQueueDelay  = 1
+	mapHeadMaxWait = 600 * time.Millisecond
+)
+
+type mapQEntry struct {
+	fr *mapFrame
+	at time.Time
+}
+
+var ecMapQ struct {
+	sync.Mutex
+	items []mapQEntry
+}
+
+// ecMapPush 工厂压入一帧成品帧；满员丢最旧。
+func ecMapPush(fr *mapFrame) {
+	if fr == nil {
+		return
+	}
+	ecMapQ.Lock()
+	if len(ecMapQ.items) >= mapQueueCap {
+		copy(ecMapQ.items, ecMapQ.items[1:])
+		ecMapQ.items = ecMapQ.items[:len(ecMapQ.items)-1]
+	}
+	ecMapQ.items = append(ecMapQ.items, mapQEntry{fr: fr, at: time.Now()})
+	ecMapQ.Unlock()
+}
+
+// ecMapPop 取一帧待上屏。immediate=true 时忽略延迟直接取最新一帧并丢弃积压
+// （刚打开地图/切卡回来，别播一肚子旧帧）；immediate=false 时按 mapQueueDelay
+// 节拍取队首（保留缓冲帧，超时兜底）。
+func ecMapPop(immediate bool) *mapFrame {
+	ecMapQ.Lock()
+	defer ecMapQ.Unlock()
+	n := len(ecMapQ.items)
+	if n == 0 {
+		return nil
+	}
+	if immediate {
+		fr := ecMapQ.items[n-1].fr
+		for i := range ecMapQ.items {
+			ecMapQ.items[i] = mapQEntry{}
+		}
+		ecMapQ.items = ecMapQ.items[:0]
+		return fr
+	}
+	if n <= mapQueueDelay && time.Since(ecMapQ.items[0].at) < mapHeadMaxWait {
+		return nil
+	}
+	fr := ecMapQ.items[0].fr
+	copy(ecMapQ.items, ecMapQ.items[1:])
+	ecMapQ.items = ecMapQ.items[:n-1]
+	return fr
+}
+
+// ecMapDropQueue 清空待上屏队列（切卡/关闭地图重绘时丢弃旧帧，避免回放旧画面）。
+func ecMapDropQueue() {
+	ecMapQ.Lock()
+	for i := range ecMapQ.items {
+		ecMapQ.items[i] = mapQEntry{}
+	}
+	ecMapQ.items = ecMapQ.items[:0]
+	ecMapQ.Unlock()
+}
+
+// ecMapActive 地图重绘是否处于需要出帧的状态（开关开 + 右卡在地图 + 非充电页/
+// 倒挡）。不活跃时工厂不解码、不占 CPU：以前不管地图开没开都一直在解码
+// 660×660 JPEG，白吃一个核。
+var ecMapActive atomic.Bool
 
 // ecMapLoop 后台持续读环缓冲；有新帧就解码+缩放+发布。
 func ecMapLoop() {
@@ -99,8 +185,19 @@ func ecMapLoop() {
 	var decSumMs int64
 	decStatAt := time.Now()
 	head := make([]byte, 24)
+	var bg mapBgReader
 	for {
 		time.Sleep(60 * time.Millisecond)
+		if !ecMapActive.Load() {
+			// 地图卡片没在显示：不解码、不占 CPU（旧实现不管开没开都每 280ms 解一帧）。
+			if f != nil {
+				f.Close()
+				f = nil
+			}
+			lastW = 0
+			time.Sleep(200 * time.Millisecond)
+			continue
+		}
 		if f == nil {
 			if !open() {
 				time.Sleep(2 * time.Second)
@@ -143,6 +240,13 @@ func ecMapLoop() {
 		if pix == nil {
 			continue
 		}
+		// 左缘羽化在这里（后台工厂）预先算进成品帧；主循环上屏不再逐像素混色。
+		if bg == nil {
+			bg = openMapBg()
+		}
+		if bg != nil {
+			featherMapPix(pix, bg)
+		}
 		decMs := time.Since(t0).Milliseconds()
 		lastDec = time.Now()
 		decN++
@@ -152,8 +256,13 @@ func ecMapLoop() {
 			lg.Printf("ecmap: 近 5s 解码 %d 帧，平均 %dms/帧（本次 %dms）", decWin, decSumMs/int64(decWin), decMs)
 			decWin, decSumMs, decStatAt = 0, 0, time.Now()
 		}
+		if !ecMapActive.Load() { // 解码期间被关掉：不发布旧帧
+			continue
+		}
 		seq++
-		ecMapCur.Store(&mapFrame{seq: seq, pix: pix})
+		fr := &mapFrame{seq: seq, pix: pix}
+		ecMapCur.Store(fr)
+		ecMapPush(fr)
 	}
 }
 

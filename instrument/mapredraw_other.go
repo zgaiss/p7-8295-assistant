@@ -6,3 +6,6 @@ package main
 func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte, thr int, dark bool) (minx, miny, maxx, maxy int, wrote, fast bool) {
 	return 0, 0, 0, 0, false, false
 }
+
+// openMapBg 非 linux（主机单测）无 fb0：羽化退化为不混色。
+func openMapBg() mapBgReader { return nil }

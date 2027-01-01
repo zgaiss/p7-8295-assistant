@@ -51,3 +51,13 @@ func bgFastScan(bg bgPix, z mapUiZone, W int, px []byte, thr int, dark bool) (mi
 	}
 	return minx, miny, maxx, maxy, wrote, true
 }
+
+// openMapBg 给成品帧工厂开一份独立的 fb0 只读映射（与主循环 fb.bg 互不影响）；
+// 拿不到 fb0 时返回 nil，羽化退化为不混色（保持地图原像素）。
+func openMapBg() mapBgReader {
+	d := openBG()
+	if d == nil {
+		return nil
+	}
+	return d
+}

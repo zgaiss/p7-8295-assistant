@@ -12,7 +12,6 @@ package main
 //   5. restart 文件 → 进程原地 exec 自己（用于升级二进制）
 
 import (
-	"bytes"
 	"fmt"
 	"log"
 	"os"
@@ -610,7 +609,7 @@ func daemonMain() {
 	first := true
 	mapBaseOn := false
 	var mapBaseSeq uint64
-	var lastCanvas []byte // 上一屏的 canvas 快照（行级差异 blit 用，仅地图重绘开启时分配）
+	var ms mapShow // 地图重绘分区行级上屏状态（见 mapshow_linux.go）
 	screenOn := screenOnInit
 	tAnim := -1.0
 	lastT := time.Now()
@@ -991,6 +990,9 @@ func daemonMain() {
 
 		// 视频模式：动画和文字都由播放器那侧合成，本进程这一轮完全不碰 fb1
 		if videoMode {
+			ecMapActive.Store(false) // 播放器接管整屏：地图工厂停解码
+			ecMapCur.Store(nil)
+			ecMapDropQueue()
 			drawn = drawnState{} // 没画任何浮动卡，别让 status 报上一帧的旧值
 			if mapBaseOn { // 播放器整屏接管：地图底图状态退出，退出视频模式后重铺
 				mapBaseOn = false
@@ -1012,6 +1014,9 @@ func daemonMain() {
 
 		// 充电中 / 全局关闭：都不画，保持原厂画面
 		if !cfg2.Enabled || hold {
+			ecMapActive.Store(false) // 关层/充电让出：地图工厂停解码
+			ecMapCur.Store(nil)
+			ecMapDropQueue()
 			drawn = drawnState{}
 			if mapBaseOn { // 关层/充电让出：清掉地图底图状态，恢复时按新帧重铺
 				mapBaseOn = false
@@ -1110,8 +1115,6 @@ func daemonMain() {
 		tD2 := time.Now()
 
 		// ---- 地图卡片整块重绘：右侧整块（顶到顶、底到底、右到边） ----
-		// 新帧或刚开启：把 565 地图底整块写进 fb1（blitMapBase），随后把画布上的
-		// UI 叠回地图区；停止/关闭：清掉标记，blit 透明字节写 0 透出原厂画面。
 		// 原厂切卡流程（菜单开着/刚按切卡键）也要计入避让：菜单期 persist.hmi.* 还是旧值，
 		// 只看属性会把地图一直盖在原厂菜单上。
 		if b.pop != nil {
@@ -1119,80 +1122,65 @@ func daemonMain() {
 		} else {
 			cardBusyNow.Store(false)
 		}
-		mapOn := !hidden && !chargeFull && mapRedrawWanted(cfg2, s) && ecMapLatest() != nil &&
-			!cardBusy() // 切卡中/切卡后短时间让出原厂画面，等新卡落定
-		mapRefreshed := false
+		// 成品帧工厂开关：只有真要显示地图时才让它解码（以前不管开没开都一直在解）。
+		wanted := !hidden && !chargeFull && mapRedrawWanted(cfg2, s)
+		if !wanted {
+			ecMapActive.Store(false)
+			ecMapCur.Store(nil)
+			ecMapDropQueue()
+		} else {
+			ecMapActive.Store(true)
+		}
+		if mapBaseOn && fb.mapPix == nil { // fb 被重开后映射丢了，下一帧重挂
+			mapBaseOn = false
+			ms.reset()
+		}
+		mapOn := wanted && !cardBusy() && ecMapLatest() != nil
+		mapNewFrame := false
+		mapCleared := false
 		if mapOn {
-			fr := ecMapLatest()
-			if !mapBaseOn || fr.seq != mapBaseSeq || first {
+			// 从成品帧队列取一帧：刚打开地图立即取，之后按 mapQueueDelay 节流
+			if fr := ecMapPop(!mapBaseOn); fr != nil && (!mapBaseOn || fr.seq != mapBaseSeq) {
+				if !mapBaseOn {
+					ms.reset()
+				}
 				mapBaseOn = true
 				mapBaseSeq = fr.seq
 				fb.setMapBase(mapDstRect(), fr.pix)
-				// 不能先 blitMapBase 铺底再叠 UI：两步之间屏幕会闪一帧「只有地图」，
-				// 其余数据看着在闪（2027-01-01 实车反馈）。整块交给下面那一次 blit：
-				// 透明像素写地图底、UI 像素写画布内容，一次合成完（mapRefreshed 会把
-				// mapDst 并入 blit 区）。
-				mapRefreshed = true
+				mapNewFrame = true
 			}
 		} else if mapBaseOn {
 			mapBaseOn = false
 			fb.setMapBase(rect{}, nil)
-			mapRefreshed = true
+			mapCleared = true
 		}
 
-		needBlit := !first && (!prev.empty() || !nd.empty() || mapRefreshed)
+		needBlit := !first && (!prev.empty() || !nd.empty() || mapNewFrame || mapCleared)
 		if drawn || needBlit {
 			boxBlit := prev.union(nd).clamp()
-			if mapRefreshed {
+			if mapNewFrame || mapCleared {
 				boxBlit = boxBlit.union(mapDstRect()).clamp()
 			}
 			if chargeFull {
 				fb.blitOpaqueFull(cv)
-			} else if !boxBlit.empty() {
+			} else if !boxBlit.empty() || mapNewFrame {
 				blitW = int(boxBlit.x1 - boxBlit.x0)
 				blitH = int(boxBlit.y1 - boxBlit.y0)
-				if mapBaseOn {
-					// 行级差异快刷：只 blit 与上一屏不同的行；新地图帧/刚开启时 mapDst
-					// 覆盖整个 y 范围（0..720）→ 全行都刷，等于整屏一次。
-					// 开着地图后每轮全屏 1.37M 像素 blit 要 ~190ms，而其中好多行
-					// 根本没动（左半车模/歌词/胎压等静态内容）。
-					if lastCanvas == nil {
-						lastCanvas = make([]byte, frameH*frameW*4)
+				if first {
+					ms.reset()
+				}
+				switch {
+				case mapCleared:
+					// 关闭地图/回退原厂：地图区整块重刷成透明 + 当前 UI（forceMap），左半屏按差异补
+					ms.blitDiff(fb, cv, boxBlit, true)
+				case mapBaseOn:
+					if mapNewFrame {
+						// 成品帧纯贴图：地图区整块按行写入（含当前 UI）
+						ms.blitFresh(fb, cv, nd)
 					}
-					rowB := frameW * 4
-					yA, yB := int(boxBlit.y0), int(boxBlit.y1)
-					if yA < 0 {
-						yA = 0
-					}
-					if yB > frameH {
-						yB = frameH
-					}
-					segStart := -1
-					flushSeg := func(a, b2 int) {
-						fb.blit(cv, rect{boxBlit.x0, float64(a), boxBlit.x1, float64(b2)})
-						copy(lastCanvas[a*rowB:b2*rowB], cv.img.Pix[a*rowB:b2*rowB])
-					}
-					for y := yA; y < yB; y++ {
-						changed := false
-						if mapRefreshed && y >= mapDstY0 && y < mapDstY1 {
-							changed = true
-						} else {
-							p0 := y * rowB
-							changed = !bytes.Equal(cv.img.Pix[p0:p0+rowB], lastCanvas[p0:p0+rowB])
-						}
-						if changed {
-							if segStart < 0 {
-								segStart = y
-							}
-						} else if segStart >= 0 {
-							flushSeg(segStart, y)
-							segStart = -1
-						}
-					}
-					if segStart >= 0 {
-						flushSeg(segStart, yB)
-					}
-				} else {
+					// 左半屏 / 地图区 UI 变更按分区行级差异补
+					ms.blitDiff(fb, cv, boxBlit, false)
+				default:
 					fb.blit(cv, boxBlit)
 				}
 			}

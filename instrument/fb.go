@@ -437,10 +437,13 @@ func (d *fbDev) blitOpaqueFull(cv *canvas) {
 
 // blit 把画布上 b 区域写进 fb1；alpha=0 的像素写色键（透明）
 func (d *fbDev) blit(cv *canvas, b rect) {
-	if d.mapPix != nil {
-		// 地图重绘开启：走 blitWithMap 快路径（行级底拷贝 + 只覆盖 UI 像素 + 左缘透明羽化）
-		d.blitWithMap(cv, b)
-		return
+	if d.mapPix != nil && d.mapR.x1 > d.mapR.x0 && d.mapR.y1 > d.mapR.y0 {
+		bb := b.clamp()
+		if !bb.empty() && bb.x1 > d.mapR.x0 && bb.x0 < d.mapR.x1 && bb.y1 > d.mapR.y0 && bb.y0 < d.mapR.y1 {
+			// 与地图区相交：走 blitWithMap 快路径（成品帧已预羽化，行缓冲单次写）
+			d.blitWithMap(cv, b)
+			return
+		}
 	}
 	b = b.clamp()
 	if b.empty() {
