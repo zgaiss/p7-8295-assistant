@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
     private final List<TextView> chips = new ArrayList<>();
     private TextView tvChgAnim, tvChgRaw, tvCastDbg, tvStatus, tvLog, tvDeploy, tvCleanup, tvConnState, tvAdbAuth;
     private LyricPositionMap lyricMap;
-    private TextView tvLyricPos, tvLyricPosState, tvLyricSize, tvTlDiag;
+    private TextView tvLyricPos, tvLyricPosState, tvLyricSize, tvTlDiag, tvLyricSource;
     private SeekBar sbLyricSize;
     /** 同步滑杆时抑制 onProgressChanged，避免 setMax 的 0 进度把当前值写成 80% */
     private boolean syncing;
@@ -145,6 +145,7 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 refreshAdbAuth();
                 refreshDeck();
+                if (currentPage == 4) refreshLyricSource();
                 main.postDelayed(this, 1500);
             }
         }, 1500);
@@ -775,6 +776,7 @@ public class MainActivity extends Activity {
         if(i==12)refreshStatus(false);
         if(i==3)refreshLog();
         if(i==4||i==8)refreshLyricPosState();
+        if(i==4)refreshLyricSource();
         if(i==5||i==15||i==16)refreshChargePageState();
     }
     private void positionNav(boolean animated) {
@@ -1296,6 +1298,10 @@ public class MainActivity extends Activity {
 
         // ---- 1. 歌词开关与样式 ----
         p.addView(ui.group("歌词显示"));
+        tvLyricSource = ui.note("");
+        tvLyricSource.setPadding(0, ui.dp(4), 0, ui.dp(2));
+        p.addView(tvLyricSource);
+        p.addView(ui.hint("自动按 原车 XUI → 原车 MediaSession → 网易云在线 的顺序取词；上面显示最近一次实际用到的来源。"));
         LinearLayout ly = toggle("歌词", "", "显示当前歌词行（读取车机音乐 App 的 MediaSession，仅需通知使用权）",
                 prefs.lyric,
                 new Setter() { @Override public void set(boolean v) { prefs.lyric = v; } });
@@ -1469,6 +1475,7 @@ public class MainActivity extends Activity {
                 })
         ));
         applyLyricLockUi();
+        refreshLyricSource();
         return p;
     }
 
@@ -1593,6 +1600,33 @@ public class MainActivity extends Activity {
             tvLyricPosState.setText("● 歌词已开启，拖动下方歌词框即可调整位置，松手自动生效。");
             tvLyricPosState.setTextColor(ui.tagGreen);
         }
+    }
+
+    /** 「音乐与歌词」页的当前歌词来源：读 LyricSource 最近一次 poll 实际选中的通道 */
+    private void refreshLyricSource() {
+        if (tvLyricSource == null) return;
+        String line;
+        int color = ui.textSub;
+        boolean fresh = LyricSource.fresh();
+        String src = LyricSource.source;
+        if (!prefs.lyric) {
+            line = "当前歌词来源：歌词开关已关闭";
+        } else if (fresh && LyricSource.SRC_XUI.equals(src)) {
+            line = "当前歌词来源：原车 XUI（IMediaCenter）";
+            color = ui.tagGreen;
+        } else if (fresh && LyricSource.SRC_MEDIA.equals(src)) {
+            line = "当前歌词来源：原车 MediaSession（lyricInfo）";
+            color = ui.tagGreen;
+        } else if (fresh && LyricSource.SRC_NETEASE.equals(src)) {
+            line = "当前歌词来源：网易云在线（按歌名+歌手搜索）";
+            color = ui.tagGreen;
+        } else if (fresh) {
+            line = "当前歌词来源：暂无（原车未提供歌词，联网查找中或未匹配到）";
+        } else {
+            line = "当前歌词来源：暂无（歌词轮询未运行，或当前没有播放音乐）";
+        }
+        tvLyricSource.setText(line);
+        tvLyricSource.setTextColor(color);
     }
 
     // ---------------- 页 3：调试模式（实验功能 + 缩放/日夜/位置 + 运维） ----------------

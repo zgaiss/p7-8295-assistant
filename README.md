@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.47）
+# P7 仪表助手 · 源码（v2.25.48）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.47 的完整源码，对应 APK：`P7仪表助手-2.25.47.apk`（versionCode 312）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.48 的完整源码，对应 APK：`P7仪表助手-2.25.48.apk`（versionCode 313）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -406,6 +406,11 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
       ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
       标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 歌词来源显示（v2.25.48）：
+      - App「音乐与歌词」页「歌词设置」顶部新增「当前歌词来源」实时显示：
+        原车 XUI（IMediaCenter）/ 原车 MediaSession（lyricInfo）/ 网易云在线，
+        无歌词或轮询未运行时显示「暂无」；`LyricSource.source` 记录最近一次
+        poll 实际选中的通道（`XUI → MediaSession → 网易云` 降级），页面 1.5s 刷新。
     - 歌词取数优先级修正（v2.25.47）：
       - 原逻辑：XUI 有歌名/无 LRC 时 applyXui 直接去网易云搜，跳过原车 MediaSession
         的 lyricInfo → 原车其实有歌词却用了联网结果。

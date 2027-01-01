@@ -52,6 +52,11 @@ public final class LyricSource {
     private static List<Line> cacheLines = new ArrayList<>();
 
     // 对外结果
+    /** 当前歌词来源：SRC_XUI / SRC_MEDIA / SRC_NETEASE；空串=暂无（未取到歌词） */
+    public static final String SRC_XUI = "xui";
+    public static final String SRC_MEDIA = "ms";
+    public static final String SRC_NETEASE = "net";
+    public static volatile String source = "";
     public static volatile String title = "";
     public static volatile String artist = "";
     public static volatile String cur = "";
@@ -80,6 +85,7 @@ public final class LyricSource {
         progress = -1;
         at = 0;
         playing = false;
+        source = "";
     }
 
     /** MediaSession 原车备用通道的读取结果 */
@@ -170,6 +176,7 @@ public final class LyricSource {
         XuiMedia.start(ctx);
         boolean haveCar = false;
         String lrc = null;
+        String src = "";
         long posMs = 0;
         long dur = 0;
         if (XuiMedia.ok() && XuiMedia.hasContent()) {
@@ -180,6 +187,7 @@ public final class LyricSource {
                 posMs = XuiMedia.positionMs();
                 dur = XuiMedia.durationMs();
                 lrc = XuiMedia.lrc();
+                if (lrc != null && !lrc.isEmpty()) src = SRC_XUI;
                 haveCar = true;
             } catch (Throwable e) {
                 Log.w(TAG, "XUI 歌词处理失败: " + e);
@@ -203,6 +211,7 @@ public final class LyricSource {
                     }
                     if (hit.lrc != null && !hit.lrc.isEmpty()) {
                         lrc = hit.lrc;
+                        src = SRC_MEDIA;
                     }
                 }
             } catch (Throwable e) {
@@ -220,14 +229,17 @@ public final class LyricSource {
             String cached = LyricsRepo.cached(title, artist);
             if (cached != null && !cached.isEmpty()) {
                 lrc = cached;
+                src = SRC_NETEASE;
             } else {
                 LyricsRepo.request(title, artist);
                 cur = "";
                 next = "";
+                source = "";
                 at = System.currentTimeMillis();
                 return;
             }
         }
+        source = src;
         List<Line> lines = parse(lrc);
         if (lines.isEmpty()) {
             cur = "";
