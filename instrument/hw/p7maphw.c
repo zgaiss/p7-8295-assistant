@@ -276,11 +276,12 @@ static void sleep_ms(u32 ms)
 #define H_UISEQ 68
 
 // 原厂直通 UI 三区（与 mapUiZones 对应）：每区 RGBA/BGRA 32bpp 缓冲，行 stride 按 16B 对齐
-#define UI_ZONES 3
+#define UI_ZONES 4
 #define UI_Z0_BYTES (688 * 60 * 4)
 #define UI_Z1_BYTES (600 * 60 * 4)
 #define UI_Z2_BYTES (372 * 104 * 4)
-#define UI_SLOT_BYTES (UI_Z0_BYTES + UI_Z1_BYTES + UI_Z2_BYTES)
+#define UI_Z3_BYTES (192 * 68 * 4)
+#define UI_SLOT_BYTES (UI_Z0_BYTES + UI_Z1_BYTES + UI_Z2_BYTES + UI_Z3_BYTES)
 #define UI_SLOT_PITCH ((UI_SLOT_BYTES + 4095u) & ~4095u)
 #define UI_BASE (HW_HEADER_BYTES + HW_SLOTS * HW_SLOT_PITCH)
 
@@ -447,6 +448,9 @@ static const struct ui_zone_def g_ui_zones[UI_ZONES] = {
 	{1235, 0, 685, 60, 688, 0},
 	{1320, 655, 600, 60, 600, UI_Z0_BYTES},
 	{1370, 66, 370, 104, 372, UI_Z0_BYTES + UI_Z1_BYTES},
+	// 蓝色车道指引（灰卡下方的蓝色车道块+箭头）：原 y 直通区 170 只碰到它顶部 2 行，
+	// 只露出"一点蓝"；单列一区完整直通（x 1470..1660, y 164..232）
+	{1470, 164, 190, 68, 192, UI_Z0_BYTES + UI_Z1_BYTES + UI_Z2_BYTES},
 };
 
 static void *g_ui_handle;

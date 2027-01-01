@@ -144,8 +144,8 @@ func scanMapUiZone(d *bgDev, z mapUiZone, thr int, dark bool, out []byte) (minx,
 // scanMapUiFromSlot 从 helper 用 G2D 拷到共享内存的 3 区 BGRA 缓冲里做阈值筛选，
 // 输出 zone 局部 RGBA 缓存（与直接扫描语义一致，但读的是 cached 内存）。
 func scanMapUiFromSlot(slot []byte, night bool, out []mapUiZoneCache) {
-	zoffs := [3]int{0, 688 * 60 * 4, 688*60*4 + 600*60*4}
-	strides := [3]int{688, 600, 372}
+	zoffs := [4]int{0, 688 * 60 * 4, 688*60*4 + 600*60*4, 688*60*4 + 600*60*4 + 372*104*4}
+	strides := [4]int{688, 600, 372, 192}
 	for i, z := range mapUiZones {
 		b := &out[i]
 		zw := z.x1 - z.x0

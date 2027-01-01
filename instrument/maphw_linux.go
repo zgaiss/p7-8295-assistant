@@ -43,7 +43,8 @@ const (
 	hwUiZ0Bytes   = 688 * 60 * 4
 	hwUiZ1Bytes   = 600 * 60 * 4
 	hwUiZ2Bytes   = 372 * 104 * 4
-	hwUiSlotBytes = hwUiZ0Bytes + hwUiZ1Bytes + hwUiZ2Bytes
+	hwUiZ3Bytes   = 192 * 68 * 4 // 蓝色车道指引区（与 helper 的 UI_Z3_BYTES 对应）
+	hwUiSlotBytes = hwUiZ0Bytes + hwUiZ1Bytes + hwUiZ2Bytes + hwUiZ3Bytes
 	hwUiSlotPitch = (hwUiSlotBytes + 4095) &^ 4095
 	hwUiBase      = hwHeaderLen + hwSlotCount*hwSlotPitch
 )
