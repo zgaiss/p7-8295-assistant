@@ -609,7 +609,15 @@ func paintNav(cv *canvas, cfg Config, s snapshot, night bool, applyT func(x, y f
 	if !navOK {
 		return false
 	}
-	nx1, nx2 := navCardXs(navLeft)
+	var nx1, nx2 float64
+	if mapRedrawWanted(cfg, s) {
+		// 地图重绘开启：右卡底图换成 ECluster 帧，自车小车模在重绘地图中心线
+		// x=(1235+1920)/2=1577.5（原厂地图自车在 1562.5，两卡原本相对它对称）。
+		// 两卡跟着小车模对称重排（1326/1629）；原厂（未重绘）仍用 1311/1614。
+		nx1, nx2 = navCardXsCenter((mapDstX0 + mapDstX1) / 2.0)
+	} else {
+		nx1, nx2 = navCardXs(navLeft)
+	}
 	x, y := applyT(nx1, navCardY)
 	drawCard(cv, x, y, "剩余里程 / 时间", segs, fill, border, label, value, unit)
 

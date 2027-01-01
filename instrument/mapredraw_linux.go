@@ -100,6 +100,61 @@ func scanMapUiZone(d *bgDev, z mapUiZone, thr int, dark bool, out []byte) (minx,
 	mem := d.mem
 	lineLen := d.lineLen
 	rOff, gOff, bOff := d.rOff, d.gOff, d.bOff
+	if z.bluePick {
+		// 只抠蓝色车道指引块：逐行找蓝色像素范围，范围内整行输出（含块内白箭头）。
+		wrote = false
+		minx, miny, maxx, maxy = z.x1, z.y1, z.x0, z.y0
+		for y := z.y0; y < y1; y++ {
+			rowOff := y * lineLen
+			if rowOff+x1*4 > len(mem) {
+				continue
+			}
+			bl, br := -1, -1
+			for x := z.x0; x < x1; x++ {
+				v := *(*uint32)(unsafe.Pointer(&mem[rowOff+x*4]))
+				r, g, b := int(uint8(v>>rOff)), int(uint8(v>>gOff)), int(uint8(v>>bOff))
+				if b >= 90 && b-r >= 50 && b-g >= 30 {
+					if bl < 0 {
+						bl = x
+					}
+					br = x
+				}
+			}
+			if bl < 0 {
+				continue
+			}
+			lo, hi := bl-1, br+1
+			if lo < z.x0 {
+				lo = z.x0
+			}
+			if hi >= x1 {
+				hi = x1 - 1
+			}
+			rowBase := (y - z.y0) * zw * 4
+			for x := lo; x <= hi; x++ {
+				v := *(*uint32)(unsafe.Pointer(&mem[rowOff+x*4]))
+				o := rowBase + (x-z.x0)*4
+				out[o] = uint8(v >> rOff)
+				out[o+1] = uint8(v >> gOff)
+				out[o+2] = uint8(v >> bOff)
+				out[o+3] = 0xFF
+			}
+			wrote = true
+			if lo < minx {
+				minx = lo
+			}
+			if hi > maxx {
+				maxx = hi
+			}
+			if y < miny {
+				miny = y
+			}
+			if y > maxy {
+				maxy = y
+			}
+		}
+		return minx, miny, maxx, maxy, wrote
+	}
 	for y := z.y0; y < y1; y++ {
 		rowOff := y * lineLen
 		if rowOff+x1*4 > len(mem) {
@@ -161,6 +216,59 @@ func scanMapUiFromSlot(slot []byte, night bool, out []mapUiZoneCache) {
 		src := slot[zoffs[i]:]
 		stride4 := strides[i] * 4
 		if len(src) < (zh-1)*stride4+zw*4 {
+			continue
+		}
+		if z.bluePick {
+			minx, miny, maxx, maxy := z.x1, z.y1, z.x0, z.y0
+			wrote := false
+			for y := 0; y < zh; y++ {
+				row := src[y*stride4:]
+				bl, br := -1, -1
+				for x := 0; x < zw; x++ {
+					p := x * 4
+					b0, g0, r0 := int(row[p]), int(row[p+1]), int(row[p+2])
+					if b0 >= 90 && b0-r0 >= 50 && b0-g0 >= 30 {
+						if bl < 0 {
+							bl = x
+						}
+						br = x
+					}
+				}
+				if bl < 0 {
+					continue
+				}
+				lo, hi := bl-1, br+1
+				if lo < 0 {
+					lo = 0
+				}
+				if hi >= zw {
+					hi = zw - 1
+				}
+				outBase := y * zw * 4
+				for x := lo; x <= hi; x++ {
+					p := x * 4
+					o := outBase + p
+					b.pix[o] = row[p+2]
+					b.pix[o+1] = row[p+1]
+					b.pix[o+2] = row[p]
+					b.pix[o+3] = 0xFF
+				}
+				wrote = true
+				if z.x0+lo < minx {
+					minx = z.x0 + lo
+				}
+				if z.x0+hi > maxx {
+					maxx = z.x0 + hi
+				}
+				if z.y0+y < miny {
+					miny = z.y0 + y
+				}
+				if z.y0+y > maxy {
+					maxy = z.y0 + y
+				}
+			}
+			b.wrote = wrote
+			b.minx, b.miny, b.maxx, b.maxy = minx, miny, maxx, maxy
 			continue
 		}
 		minx, miny, maxx, maxy := z.x1, z.y1, z.x0, z.y0
