@@ -268,12 +268,46 @@ func (d *fbDev) featherRow(tmp []byte, y, x0, x1 int) {
 	if bx0 >= bx1 {
 		return
 	}
+	// 仪表四角圆角遮罩开启时：地图左上/左下角也裁成同曲率（cornerMaskR）圆角，
+	// 圆角外写透明色键（叠在渐隐之上——圆角外强制透明，圆角内仍按 k 抖动渐隐）。
+	corner := false
+	cy := 0.0
+	if mapCornerMask.Load() {
+		if y < cornerMaskR {
+			corner, cy = true, float64(cornerMaskR)
+		} else if y >= frameH-cornerMaskR {
+			corner, cy = true, float64(frameH-cornerMaskR)
+		}
+	}
+	cx := float64(mapDstX0 + cornerMaskR)
+	cr2 := float64(cornerMaskR * cornerMaskR)
+	cornerX1 := mapDstX0 + cornerMaskR
 	for x := bx0; x < bx1; x++ {
+		p := (x - x0) * 2
+		if corner && x < cornerX1 {
+			// 4×4 子采样统计圆角外覆盖率 cov（0..16）；边界按 Bayer 抖动透明
+			cov := 0
+			for sy := 0; sy < 4; sy++ {
+				py := float64(y) + (float64(sy)+0.5)*0.25
+				dy := py - cy
+				for sx := 0; sx < 4; sx++ {
+					px := float64(x) + (float64(sx)+0.5)*0.25
+					dx := px - cx
+					if dx*dx+dy*dy > cr2 {
+						cov++
+					}
+				}
+			}
+			if cov == 16 || (cov > 0 && int(mapBayer4[(y&3)<<2|(x&3)]) < cov) {
+				tmp[p] = 0
+				tmp[p+1] = 0
+				continue
+			}
+		}
 		k := int(mapFeatherK[x-mapDstX0])
 		if k >= 255 {
 			continue
 		}
-		p := (x - x0) * 2
 		if int(mapBayer4[(y&3)<<2|(x&3)])*16+8 < k {
 			v := uint16(tmp[p]) | uint16(tmp[p+1])<<8
 			if v == 0 {

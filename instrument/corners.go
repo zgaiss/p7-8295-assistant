@@ -1,5 +1,11 @@
 package main
 
+import "sync/atomic"
+
+// mapCornerMask 地图左侧两角（左上/左下）是否跟随「四角圆角遮罩」开关加圆角；
+// paintFrame 每帧按 cfg.Features.cornerMask() 更新，mapblit 的 featherRow（linux）读取。
+var mapCornerMask atomic.Bool
+
 // 仪表四角 R 角遮罩：模拟实车屏幕面板的圆角（照片里白底模式下四角外侧是黑色边框）。
 // 四角圆角外的像素涂黑；圆角边缘 4×4 超采样抗锯齿。
 //

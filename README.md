@@ -1,6 +1,6 @@
-# P7 仪表助手 · 源码（v2.25.40）
+# P7 仪表助手 · 源码（v2.25.41）
 
-小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.40 的完整源码，对应 APK：`P7仪表助手-2.25.40.apk`（versionCode 305）。
+小鹏 P7 车机 App + 仪表端守护进程。本包是 v2.25.41 的完整源码，对应 APK：`P7仪表助手-2.25.41.apk`（versionCode 306）。
 
 > 版本号唯一来源是 `carpad/AndroidManifest.xml`；本标题随每次发版同步更新。
 
@@ -406,6 +406,11 @@ charge.pack ──FTP──▶        ├ 解码线程：JPEG → RGB888，双�
       性能监控后性能窗残留、挂 D 档后 P 档胎压残留。现在区分「本帧比较集 tiles（清除区
       ∪ 绘制区）」与「本帧绘制区 drawnTiles（下帧清除用）」，并把 markDirty 的 tile
       标记向外多扩 1 个 tile / 1 行兜住字体抗锯齿等 1~2px 越界写入。
+    - 地图左上/左下圆角跟随仪表圆角开关（v2.25.41）：
+      - 四角圆角遮罩开启时，重绘地图左侧两角按同曲率（cornerMaskR=40）裁圆角：
+        `featherRow` 在渐隐基础上对圆角外像素写透明（4×4 子采样 + Bayer 抖动
+        抗锯齿），圆角内仍按原羽化渐隐；关闭开关恢复原样式。
+      - 透传开关：`paintFrame` 每帧把 `features.cornerMask()` 写入 `mapCornerMask`。
     - 地图白天色调修正（v2.25.40）：
       - 根因：VPU 解 JPEG 输出 full-range YUV（0..255），G2D 的 YUV→RGB 按 BT.601
         limited-range（16..235）换算，等于把对比度拉满——白天浅色地图整体发白、

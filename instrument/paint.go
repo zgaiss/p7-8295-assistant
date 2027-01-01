@@ -267,8 +267,11 @@ func paintFrame(cv *canvas, cfg Config, s snapshot, park bool, tAnim float64, ni
 	if cfg.Features.PerfDebug {
 		paintPerf(cv, cfg, s, night)
 	}
-	// 四角 R 角遮罩最后画：盖住所有组件/地图（黑白两套主题都是黑角）
-	if cfg.Features.cornerMask() {
+	// 四角 R 角遮罩最后画：盖住所有组件/地图（黑白两套主题都是黑角）。
+	// 同时把开关传给地图上屏：开圆角时重绘地图左上/左下也加同曲率圆角（不影响渐隐）。
+	cmOn := cfg.Features.cornerMask()
+	mapCornerMask.Store(cmOn)
+	if cmOn {
 		paintCornerMask(cv)
 	}
 }
